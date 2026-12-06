@@ -676,6 +676,37 @@ impl ClientShellState {
                     self.record_binding(binding, outcome);
                     return None;
                 }
+                // Direct single-chord triage & attention jumps for agent-first sidebar:
+                // Alt+j (Cmd+J) = next needs me / bounce back
+                // Alt+Shift+d/l/u (Cmd+Shift+D/L/U) = mark handled & advance, Later, Next
+                if self.config.agent_first_sidebar {
+                    if key.modifiers == KeyModifiers::ALT && key.code == KeyCode::Char('j') {
+                        self.jump_next_attention_or_bounce(outcome);
+                        outcome.repaint = true;
+                        return None;
+                    }
+                    let alt_shifted = |lower: char, upper: char| {
+                        (key.modifiers == (KeyModifiers::ALT | KeyModifiers::SHIFT)
+                            && matches!(key.code, KeyCode::Char(c) if c == lower || c == upper))
+                            || (key.modifiers == KeyModifiers::ALT
+                                && key.code == KeyCode::Char(upper))
+                    };
+                    if alt_shifted('d', 'D') {
+                        self.mark_focused_agent_handled(outcome);
+                        outcome.repaint = true;
+                        return None;
+                    }
+                    if alt_shifted('l', 'L') {
+                        self.toggle_focused_agent_lane(super::triage::AgentLane::Later, outcome);
+                        outcome.repaint = true;
+                        return None;
+                    }
+                    if alt_shifted('u', 'U') {
+                        self.toggle_focused_agent_lane(super::triage::AgentLane::Next, outcome);
+                        outcome.repaint = true;
+                        return None;
+                    }
+                }
                 if self.config.keybinds.matches_prefix(key) {
                     self.mode = ClientShellMode::Prefix;
                     outcome.repaint = true;

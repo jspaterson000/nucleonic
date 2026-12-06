@@ -2056,6 +2056,20 @@ impl ClientShellState {
                     }
                     return;
                 }
+                if super::contains(self.hits.usage_panel, point) {
+                    if let Some(command) = self
+                        .config
+                        .keybinds
+                        .keybinds
+                        .custom_commands
+                        .iter()
+                        .find(|cmd| cmd.command.contains("herdr-telemetry"))
+                        .cloned()
+                    {
+                        self.record_binding(crate::input::KeybindMatch::Command(command), outcome);
+                        return;
+                    }
+                }
                 if super::contains(self.hits.later_toggle, point) {
                     self.triage.toggle_later_collapsed();
                     outcome.repaint = true;
@@ -2354,6 +2368,43 @@ impl ClientShellState {
             MouseEventKind::Up(MouseButton::Left | MouseButton::Middle)
             | MouseEventKind::Drag(MouseButton::Left | MouseButton::Middle) => {}
             MouseEventKind::Moved => {
+                let next_usage = self
+                    .hits
+                    .usage_rows
+                    .iter()
+                    .find(|(rect, _)| super::contains(*rect, point))
+                    .map(|(_, idx)| *idx);
+                if self.hovered_usage_row != next_usage {
+                    self.hovered_usage_row = next_usage;
+                    outcome.repaint = true;
+                }
+                let next_agent = self
+                    .hits
+                    .endpoint_agents
+                    .iter()
+                    .find(|(rect, _, _)| super::contains(*rect, point))
+                    .map(|(_, ep, pane)| (ep.clone(), pane.clone()))
+                    .or_else(|| {
+                        self.hits
+                            .agents
+                            .iter()
+                            .find(|(rect, _)| super::contains(*rect, point))
+                            .map(|(_, pane)| (self.active_endpoint_id.clone(), pane.clone()))
+                    });
+                if self.hovered_agent != next_agent {
+                    self.hovered_agent = next_agent;
+                    outcome.repaint = true;
+                }
+                let next_machine = self
+                    .hits
+                    .machines
+                    .iter()
+                    .find(|hit| super::contains(hit.rect, point))
+                    .map(|hit| hit.endpoint_id.clone());
+                if self.hovered_machine != next_machine {
+                    self.hovered_machine = next_machine;
+                    outcome.repaint = true;
+                }
                 if let Some(hit) = self
                     .hits
                     .panes

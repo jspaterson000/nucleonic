@@ -79,6 +79,9 @@ impl ClientShellState {
             reveal_navigation_workspace: &mut self.reveal_navigation_workspace,
             dragged_workspace_id: None,
             workspace_drop_indicator_row: None,
+            hovered_usage_row: self.hovered_usage_row,
+            hovered_agent: self.hovered_agent.as_ref(),
+            hovered_machine: self.hovered_machine.as_ref(),
         };
         if let Some(snapshot) = local_snapshot {
             render::render_sidebar(
@@ -237,6 +240,9 @@ impl ClientShellState {
                 reveal_navigation_workspace: &mut self.reveal_navigation_workspace,
                 dragged_workspace_id,
                 workspace_drop_indicator_row,
+                hovered_usage_row: self.hovered_usage_row,
+                hovered_agent: self.hovered_agent.as_ref(),
+                hovered_machine: self.hovered_machine.as_ref(),
             },
         );
         self.hits.panes = surface

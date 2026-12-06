@@ -1,0 +1,839 @@
+#!/usr/bin/env python3
+"""Nucleonic Telemetry: calm, spacious, pure-black Omarchy/btop fullscreen dashboard.
+
+Zero heavy box borders — pure #000000 canvas, hairline dividers, generous negative space,
+silky 24-bit Braille velocity curves, 7-day forecast gauges, ranked models, and heatmap.
+
+Keys: 1-4 or ←/→ switch range · r refresh · Esc / q close.
+"""
+from contextlib import closing
+from datetime import datetime, timedelta
+import json
+import math
+import os
+from pathlib import Path
+import select
+import shutil
+import signal
+import sqlite3
+import sys
+import termios
+import time
+import tty
+
+DB_PATH = Path.home() / '.local/share/herdr/usage.db'
+CACHE_DIR = Path(os.environ.get('XDG_CACHE_HOME', str(Path.home() / '.cache'))) / 'herdr'
+
+_CUSTOM = os.environ.get('NUCLEONIC_CUSTOM_ICONS') == '1' or (
+    sys.platform == 'darwin'
+    and (Path.home() / 'Library/Fonts/HerdrSidebarLogosLarge-Regular.ttf').is_file()
+)
+ICON_CLAUDE = '\U000f5003' if _CUSTOM else '◆'
+ICON_CODEX = '\U000f5002' if _CUSTOM else '◇'
+ICON_AGY = '\U000f5005' if _CUSTOM else '✦'
+ICON_OPENCODE = '\U000f5004' if _CUSTOM else '◈'
+ICON_MAC = '\uf179'
+ICON_LINUX = '\ue712'
+
+# Pure-black Omarchy monochrome palette (colour only for brand icons & status)
+RULE = (30, 30, 34)
+TRACK = (36, 36, 42)
+TEXT = (232, 232, 230)
+SUBTEXT = (168, 168, 166)
+DIM = (112, 112, 118)
+FAINT = (62, 62, 68)
+
+GREEN = (152, 191, 134)
+YELLOW = (226, 185, 100)
+RED = (236, 122, 112)
+LAVENDER = (178, 160, 240)
+BLUE = (92, 158, 255)
+
+BRAND = {
+    'claude': (218, 119, 86),
+    'claude2': (218, 119, 86),
+    'codex': (224, 224, 222),
+    'antigravity': BLUE,
+    'opencode': (196, 196, 196),
+}
+TAG_C1 = (110, 150, 148)
+TAG_C2 = (212, 169, 95)
+
+RANGES = [
+    ('1', '24h', 24),
+    ('2', '7d', 24 * 7),
+    ('3', '30d', 24 * 30),
+    ('4', 'all', None),
+]
+
+
+def fg(rgb):
+    return f'\033[38;2;{rgb[0]};{rgb[1]};{rgb[2]}m'
+
+
+RST = '\033[0m'
+BOLD = '\033[1m'
+
+
+def blend(c1, c2, t):
+    t = max(0.0, min(1.0, t))
+    return (
+        int(round(c1[0] + (c2[0] - c1[0]) * t)),
+        int(round(c1[1] + (c2[1] - c1[1]) * t)),
+        int(round(c1[2] + (c2[2] - c1[2]) * t)),
+    )
+
+
+def fmt_tokens(n):
+    if n is None or n <= 0:
+        return '0'
+    if n >= 1e9:
+        return f'{n / 1e9:.2f}B'
+    if n >= 1e7:
+        return f'{n / 1e6:.1f}M'
+    if n >= 1e6:
+        return f'{n / 1e6:.2f}M'
+    if n >= 1e3:
+        return f'{n / 1e3:.0f}K'
+    return str(int(n))
+
+
+def fmt_countdown(secs):
+    if secs is None or secs <= 0:
+        return 'soon'
+    mins = int(math.ceil(secs / 60))
+    d, rem = divmod(mins, 1440)
+    h, m = divmod(rem, 60)
+    if d > 0:
+        return f'{d}d{h}h' if h else f'{d}d'
+    if h > 0:
+        return f'{h}h{m}m' if m else f'{h}h'
+    return f'{m}m'
+
+
+def fmt_hit_short(ts, now):
+    if not ts or ts <= now:
+        return None
+    dt = datetime.fromtimestamp(ts)
+    if dt.date() == datetime.fromtimestamp(now).date():
+        return dt.strftime('%H:%M')
+    return dt.strftime('%a')
+
+
+def visible_len(s):
+    out = 0
+    in_esc = False
+    for ch in s:
+        if ch == '\033':
+            in_esc = True
+        elif in_esc:
+            if ch == 'm':
+                in_esc = False
+        else:
+            out += 1
+    return out
+
+
+def pad_or_clip(s, width):
+    v = visible_len(s)
+    if v == width:
+        return s
+    if v < width:
+        return s + ' ' * (width - v)
+    out = []
+    seen = 0
+    in_esc = False
+    for ch in s:
+        if ch == '\033':
+            in_esc = True
+            out.append(ch)
+        elif in_esc:
+            out.append(ch)
+            if ch == 'm':
+                in_esc = False
+        else:
+            if seen >= width:
+                break
+            out.append(ch)
+            seen += 1
+    out.append(RST)
+    return ''.join(out)
+
+
+def trunc_plain(s, width):
+    if len(s) <= width:
+        return s
+    return (s[: max(0, width - 1)] + '…') if width > 0 else ''
+
+
+def read_json(path):
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def load_data(range_hours):
+    now = int(time.time())
+    now_hour = now // 3600
+
+    accounts = []
+    specs = [
+        ('claude', 'Claude', '¹', TAG_C1, ICON_CLAUDE, ('usage-claude-api.json', 'usage-claude.json')),
+        ('claude2', 'Claude', '²', TAG_C2, ICON_CLAUDE, ('usage-claude2-api.json', 'usage-claude2.json')),
+        ('codex', 'Codex', '', DIM, ICON_CODEX, ('usage-codex.json',)),
+        ('antigravity', 'Antigravity', '', DIM, ICON_AGY, ('usage-antigravity.json',)),
+    ]
+    for key, label, tag, tag_col, icon, files in specs:
+        w7 = w5 = scoped = None
+        for fn in files:
+            d = read_json(CACHE_DIR / fn)
+            for w in d.get('windows') or []:
+                mins = w.get('minutes', 0)
+                if mins >= 1440 and w7 is None:
+                    w7 = w
+                elif 0 < mins < 1440 and w5 is None:
+                    w5 = w
+            for s in d.get('scoped') or []:
+                if scoped is None:
+                    scoped = s
+        accounts.append({
+            'key': key,
+            'label': label,
+            'tag': tag,
+            'tag_col': tag_col,
+            'icon': icon,
+            'brand': BRAND.get(key, SUBTEXT),
+            'w7': w7,
+            'w5': w5,
+            'scoped': scoped,
+            'forecast': None,
+        })
+
+    forecasts = {}
+    hourly_rows = []
+    model_rows = []
+    host_rows = []
+    daily_heatmap = {}
+    totals = {'today': 0, '7d': 0, 'all': 0, 'window': 0, 'active_hours': 0}
+
+    if DB_PATH.is_file():
+        try:
+            with closing(sqlite3.connect(f'file:{DB_PATH}?mode=ro', uri=True, timeout=1.0)) as conn:
+                for row in conn.execute(
+                    """
+                    SELECT provider, minutes, used, projected, p_out, hits_at, reset
+                    FROM forecasts
+                    WHERE (provider, minutes, t) IN (
+                        SELECT provider, minutes, max(t) FROM forecasts GROUP BY provider, minutes
+                    )
+                    """
+                ):
+                    prov, mins, used, proj, pout, hits_at, reset = row
+                    if mins >= 1440:
+                        forecasts[prov] = {
+                            'used': used, 'projected': proj, 'p_out': pout,
+                            'hits_at': hits_at, 'reset': reset,
+                        }
+
+                today_start_hr = int(
+                    datetime.now().replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+                ) // 3600
+                totals['today'] = conn.execute(
+                    'SELECT coalesce(sum(tokens), 0) FROM tokens WHERE hour >= ?', (today_start_hr,)
+                ).fetchone()[0]
+                totals['7d'] = conn.execute(
+                    'SELECT coalesce(sum(tokens), 0) FROM tokens WHERE hour >= ?', (now_hour - 7 * 24,)
+                ).fetchone()[0]
+                totals['all'] = conn.execute(
+                    'SELECT coalesce(sum(tokens), 0) FROM tokens'
+                ).fetchone()[0]
+
+                min_hr = (now_hour - range_hours) if range_hours else 0
+                totals['window'] = conn.execute(
+                    'SELECT coalesce(sum(tokens), 0) FROM tokens WHERE hour >= ?', (min_hr,)
+                ).fetchone()[0]
+                totals['active_hours'] = conn.execute(
+                    'SELECT count(DISTINCT hour) FROM tokens WHERE hour >= ? AND tokens > 0', (min_hr,)
+                ).fetchone()[0]
+
+                hourly_rows = conn.execute(
+                    'SELECT hour, sum(tokens) FROM tokens WHERE hour >= ? GROUP BY hour ORDER BY hour ASC',
+                    (min_hr,),
+                ).fetchall()
+
+                model_rows = conn.execute(
+                    """
+                    SELECT provider, model, sum(tokens) as tok
+                    FROM tokens WHERE hour >= ?
+                    GROUP BY provider, model
+                    ORDER BY tok DESC
+                    LIMIT 6
+                    """,
+                    (min_hr,),
+                ).fetchall()
+
+                host_rows = conn.execute(
+                    'SELECT host, sum(tokens) FROM tokens WHERE hour >= ? GROUP BY host ORDER BY sum(tokens) DESC',
+                    (min_hr,),
+                ).fetchall()
+
+                hm_min_hr = now_hour - 90 * 24
+                for hr, tok in conn.execute(
+                    'SELECT hour, sum(tokens) FROM tokens WHERE hour >= ? GROUP BY hour', (hm_min_hr,)
+                ):
+                    day_key = datetime.fromtimestamp(hr * 3600).strftime('%Y-%m-%d')
+                    daily_heatmap[day_key] = daily_heatmap.get(day_key, 0) + tok
+        except sqlite3.Error:
+            pass
+
+    for acc in accounts:
+        acc['forecast'] = forecasts.get(acc['key'])
+
+    # Compute active streak
+    streak = 0
+    cur_d = datetime.now().date()
+    while daily_heatmap.get(cur_d.strftime('%Y-%m-%d'), 0) > 0:
+        streak += 1
+        cur_d -= timedelta(days=1)
+
+    return {
+        'now': now,
+        'now_hour': now_hour,
+        'accounts': accounts,
+        'hourly': hourly_rows,
+        'models': model_rows,
+        'hosts': host_rows,
+        'heatmap': daily_heatmap,
+        'streak': streak,
+        'totals': totals,
+    }
+
+
+def make_rate_series(hourly_rows, now_hour, range_hours, num_points):
+    by_hr = dict(hourly_rows)
+    if range_hours is None:
+        if not hourly_rows:
+            return [0.0] * num_points, now_hour - 24 * 30, now_hour, '/hr'
+        start_hr = min(by_hr)
+        end_hr = max(now_hour, max(by_hr))
+    else:
+        end_hr = now_hour
+        start_hr = now_hour - range_hours + 1
+
+    span = max(1, end_hr - start_hr + 1)
+    sums = [0.0] * num_points
+    counts = [0] * num_points
+    for hr in range(start_hr, end_hr + 1):
+        pos = (hr - start_hr) / span
+        idx = min(num_points - 1, max(0, int(pos * num_points)))
+        sums[idx] += float(by_hr.get(hr, 0.0))
+        counts[idx] += 1
+
+    daily = (range_hours is None or range_hours >= 24 * 14)
+    mult = 24.0 if daily else 1.0
+    unit = '/d' if daily else '/hr'
+    rates = [(sums[i] / max(1, counts[i])) * mult for i in range(num_points)]
+
+    if range_hours != 24 and num_points >= 5:
+        smooth = list(rates)
+        for i in range(1, num_points - 1):
+            smooth[i] = 0.22 * rates[i - 1] + 0.56 * rates[i] + 0.22 * rates[i + 1]
+        rates = smooth
+    return rates, start_hr, end_hr, unit
+
+
+def render_braille_area(values, width_chars, height_chars):
+    """Silky btop-style Braille filled area curve in calm monochrome-sage gradient."""
+    if width_chars < 6 or height_chars < 3:
+        return ['' for _ in range(height_chars)]
+
+    sub_w = width_chars * 2
+    sub_h = height_chars * 4
+    n = len(values)
+    samples = []
+    for i in range(sub_w):
+        t = (i / max(1, sub_w - 1)) * max(0, n - 1)
+        lo = int(math.floor(t))
+        hi = min(max(0, n - 1), lo + 1)
+        frac = t - lo
+        v = values[lo] * (1.0 - frac) + values[hi] * frac if n else 0.0
+        samples.append(v)
+
+    vmax = max(samples) if samples else 0.0
+    if vmax <= 0:
+        vmax = 1.0
+
+    BIT = (
+        (0x01, 0x08),
+        (0x02, 0x10),
+        (0x04, 0x20),
+        (0x40, 0x80),
+    )
+
+    lines = []
+    for row in range(height_chars):
+        t = 1.0 - (row / max(1, height_chars - 1))
+        # Calm Omarchy gradient: subtle forest mist at bottom -> crisp sage -> soft ivory crest
+        fill_col = blend((26, 38, 30), GREEN, 0.18 + 0.82 * t)
+        crest_col = blend(GREEN, TEXT, 0.42)
+        parts = []
+        for col in range(width_chars):
+            mask = 0
+            has_crest = False
+            for dx in (0, 1):
+                val = samples[col * 2 + dx]
+                fill_px = int(round((val / vmax) * (sub_h - 1))) if val > 0 else 0
+                if val > 0 and fill_px == 0:
+                    fill_px = 1
+                for dy in range(4):
+                    py = (height_chars - 1 - row) * 4 + (3 - dy)
+                    if py < fill_px:
+                        mask |= BIT[dy][dx]
+                        if py == fill_px - 1 and fill_px >= 2:
+                            has_crest = True
+            if mask == 0:
+                if row == height_chars - 1:
+                    parts.append(fg(RULE) + '⣀' + RST)
+                else:
+                    parts.append(' ')
+            else:
+                parts.append(fg(crest_col if has_crest else fill_col) + chr(0x2800 | mask) + RST)
+        lines.append(''.join(parts))
+    return lines
+
+
+def sleek_bar(width, frac, brand_rgb):
+    if width < 2:
+        return ''
+    frac = max(0.0, min(1.0, frac))
+    halves = int(round(frac * width * 2))
+    if frac > 0 and halves == 0:
+        halves = 1
+    full = min(width, halves // 2)
+    half = (halves % 2 == 1) and full < width
+    base = blend((32, 32, 36), brand_rgb, 0.55)
+    out = []
+    for i in range(width):
+        if i < full:
+            t = i / max(1, width - 1)
+            out.append(fg(blend(base, brand_rgb, 0.35 + 0.65 * t)) + '━')
+        elif i == full and half:
+            out.append(fg(brand_rgb) + '╸')
+        else:
+            out.append(fg(TRACK) + '─')
+    return ''.join(out) + RST
+
+
+def render_limit_bar(width, used_pct, pace_frac, scoped_pct, brand_rgb):
+    if width < 4:
+        return ''
+    used = max(0.0, min(100.0, used_pct))
+    bar_rgb = RED if used >= 90 else (YELLOW if used >= 70 else brand_rgb)
+    halves = int(round((used / 100.0) * width * 2))
+    if used > 0 and halves == 0:
+        halves = 1
+    full = min(width, halves // 2)
+    half = (halves % 2 == 1) and full < width
+
+    pace_x = None
+    if pace_frac is not None and 0.03 < pace_frac < 0.97:
+        pace_x = min(width - 1, int(round(pace_frac * width)))
+    scoped_x = None
+    if scoped_pct is not None:
+        scoped_x = min(width - 1, int(round((max(0.0, min(100.0, scoped_pct)) / 100.0) * width)))
+
+    out = []
+    for i in range(width):
+        if scoped_x is not None and i == scoped_x:
+            out.append(fg(LAVENDER) + '┃')
+        elif pace_x is not None and i == pace_x:
+            out.append(fg(SUBTEXT) + '│')
+        elif i < full:
+            out.append(fg(bar_rgb) + '━')
+        elif i == full and half:
+            out.append(fg(bar_rgb) + '╸')
+        else:
+            out.append(fg(TRACK) + '─')
+    return ''.join(out) + RST
+
+
+def section_rule(title, right_hint, width):
+    left = f'{fg(SUBTEXT)}{title}{RST}'
+    lv = visible_len(left)
+    if right_hint:
+        right = f'{fg(DIM)}{right_hint}{RST}'
+        rv = visible_len(right)
+        dashes = max(2, width - lv - rv - 2)
+        return f'{left} {fg(RULE)}{"─" * dashes}{RST} {right}'
+    dashes = max(2, width - lv - 1)
+    return f'{left} {fg(RULE)}{"─" * dashes}{RST}'
+
+
+def render_compact_heatmap(heatmap_dict, max_weeks=12):
+    today = datetime.now().date()
+    days_since_mon = today.weekday()
+    non_empty = [datetime.strptime(k, '%Y-%m-%d').date() for k, v in heatmap_dict.items() if v > 0]
+    if non_empty:
+        span_weeks = ((today - min(non_empty)).days // 7) + 1
+        weeks = max(6, min(max_weeks, span_weeks))
+    else:
+        weeks = min(8, max_weeks)
+
+    start_monday = today - timedelta(days=days_since_mon + (weeks - 1) * 7)
+    vals = []
+    grid = [[None for _ in range(weeks)] for _ in range(7)]
+    peak_day = ('', 0)
+    for w in range(weeks):
+        for d in range(7):
+            day = start_monday + timedelta(days=w * 7 + d)
+            if day > today:
+                continue
+            v = heatmap_dict.get(day.strftime('%Y-%m-%d'), 0)
+            grid[d][w] = (v, day == today)
+            if v > 0:
+                vals.append(v)
+                if v > peak_day[1]:
+                    peak_day = (day.strftime('%d %b'), v)
+    vmax = max(vals) if vals else 1
+
+    ramp = [
+        (26, 26, 30),
+        (48, 70, 50),
+        (84, 122, 80),
+        GREEN,
+        (218, 119, 86),
+    ]
+    day_names = ['M', ' ', 'W', ' ', 'F', ' ', 'S']
+    rows = []
+    for d in range(7):
+        cells = []
+        for w in range(weeks):
+            cell = grid[d][w]
+            if cell is None:
+                cells.append('  ')
+                continue
+            v, is_today = cell
+            if v <= 0:
+                col, ch = ramp[0], '·'
+            else:
+                ratio = v / vmax
+                lvl = 4 if ratio >= 0.78 else (3 if ratio >= 0.48 else (2 if ratio >= 0.22 else 1))
+                col, ch = ramp[lvl], ('◆' if is_today else '■')
+            cells.append(fg(col) + ch + ' ')
+        rows.append(f'{fg(FAINT)}{day_names[d]}{RST}  ' + ''.join(cells) + RST)
+    peak_note = f'peak {fmt_tokens(peak_day[1])} · {peak_day[0]}' if peak_day[1] > 0 else ''
+    return rows, peak_note
+
+
+def render_frame(data, range_idx, cols, rows):
+    cols = max(76, cols)
+    rows = max(24, rows)
+    _, range_name, range_hours = RANGES[range_idx]
+    now = data['now']
+    totals = data['totals']
+
+    # Generous Omarchy breathing margins, capped for ultra-wide monitors so eye travel stays calm
+    pad_x = max(3, (cols - 136) // 2) if cols > 144 else 3
+    w = cols - pad_x * 2
+    margin = ' ' * pad_x
+
+    out = ['']  # 1 row top air
+
+    # ── Minimal Header ────────────────────────────────────────────────────────
+    range_items = []
+    for i, (_, name, _) in enumerate(RANGES):
+        if i == range_idx:
+            range_items.append(f'{fg(TEXT)}{BOLD}{name}{RST}')
+        else:
+            range_items.append(f'{fg(FAINT)}{name}{RST}')
+    switcher = '   '.join(range_items)
+    header_l = f'{fg(TEXT)}{BOLD}telemetry{RST}   {fg(FAINT)}·{RST}   {switcher}'
+    header_r = f'{fg(FAINT)}esc back{RST}'
+    hgap = max(2, w - visible_len(header_l) - visible_len(header_r))
+    out.append(margin + header_l + (' ' * hgap) + header_r)
+    out.append('')
+
+    # ── Hero KPI Strip (4 airy, whisper-clean metrics) ────────────────────────
+    kpis = [
+        (fmt_tokens(totals['today']), 'today'),
+        (fmt_tokens(totals['window']), f'{range_name} tokens'),
+        (f'{data["streak"]}d', 'active streak'),
+        (fmt_tokens(totals['all']), 'all time'),
+    ]
+    col_step = w // len(kpis)
+    kpi_vals = []
+    kpi_labs = []
+    for val, lab in kpis:
+        kpi_vals.append(pad_or_clip(f'{fg(TEXT)}{BOLD}{val}{RST}', col_step))
+        kpi_labs.append(pad_or_clip(f'{fg(DIM)}{lab}{RST}', col_step))
+    out.append(margin + ''.join(kpi_vals))
+    out.append(margin + ''.join(kpi_labs))
+    out.append('')
+
+    # ── Hero Braille Token Velocity Curve (full width, clean air) ─────────────
+    y_w = 7
+    chart_w = max(20, w - y_w - 1)
+    # Give the hero graph generous height while keeping room for the 2 bottom columns
+    bottom_reserve = 22 if rows >= 38 else 15
+    chart_h = max(5, min(11, rows - len(out) - bottom_reserve))
+
+    series, start_hr, end_hr, unit = make_rate_series(data['hourly'], data['now_hour'], range_hours, chart_w * 2)
+    peak_val = max(series) if series else 0.0
+    avg_hr = totals['window'] / max(1, totals['active_hours']) if totals['active_hours'] > 0 else 0
+
+    out.append(margin + section_rule('velocity', f'peak {fmt_tokens(peak_val)}{unit}  ·  avg {fmt_tokens(avg_hr)}/hr', w))
+    out.append('')
+
+    braille_rows = render_braille_area(series, chart_w, chart_h)
+    for idx, br in enumerate(braille_rows):
+        if idx == 0:
+            ylab = f'{fmt_tokens(peak_val):>6}'
+        elif idx == len(braille_rows) // 2:
+            ylab = f'{fmt_tokens(peak_val / 2):>6}'
+        elif idx == len(braille_rows) - 1:
+            ylab = f'{"0":>6}'
+        else:
+            ylab = '      '
+        out.append(margin + f'{fg(FAINT)}{ylab}{RST} {br}')
+
+    t_start = datetime.fromtimestamp(start_hr * 3600)
+    t_mid = datetime.fromtimestamp(((start_hr + end_hr) // 2) * 3600)
+    fmt_x = '%H:%M' if range_hours == 24 else '%d %b'
+    xs, xm, xe = t_start.strftime(fmt_x), t_mid.strftime(fmt_x), 'now'
+    pl = max(1, (chart_w - len(xs) - len(xm) - len(xe)) // 2)
+    pr = max(1, chart_w - len(xs) - len(xm) - len(xe) - pl)
+    out.append(margin + (' ' * 7) + f'{fg(FAINT)}{xs}{" " * pl}{xm}{" " * pr}{xe}{RST}')
+    out.append('')
+    out.append('')
+
+    # ── Bottom Two Calm Borderless Columns ────────────────────────────────────
+    gutter = 6
+    left_w = max(36, int((w - gutter) * 0.54))
+    right_w = max(30, w - gutter - left_w)
+
+    # LEFT COLUMN: Account Limits (calm, spaced) + optional quiet heatmap
+    left_col = [section_rule('limits', '│ weekly pace · ┃ scoped', left_w), '']
+    name_w = 14
+    pct_w = 4
+    fc_w = 11
+    rst_w = 5
+    bar_w = max(10, left_w - (name_w + 2 + 2 + pct_w + 2 + fc_w + 2 + rst_w))
+
+    for acc in data['accounts']:
+        w7 = acc['w7']
+        w5 = acc['w5']
+        scoped = acc['scoped']
+        fc = acc['forecast']
+        primary = w7 or w5
+
+        tag_s = f'{fg(acc["tag_col"])}{acc["tag"]}{RST}' if acc['tag'] else ' '
+        name_part = pad_or_clip(
+            f'{fg(acc["brand"])}{acc["icon"]}{RST}{tag_s} {fg(TEXT)}{acc["label"]}{RST}',
+            name_w,
+        )
+        if not primary:
+            left_col.append(f'{name_part}  {fg(FAINT)}—{RST}')
+            continue
+
+        used7 = float(w7.get('used_percent', 0.0)) if w7 else None
+        used5 = float(w5.get('used_percent', 0.0)) if w5 else None
+        used_show = used7 if used7 is not None else (used5 or 0.0)
+        resets_at = primary.get('resets_at')
+        reset_s = fmt_countdown(resets_at - now) if resets_at else '—'
+
+        pace_frac = None
+        if w7 and resets_at and resets_at > now:
+            dur = w7.get('minutes', 10080) * 60
+            if dur > 0 and (resets_at - now) < dur:
+                pace_frac = 1.0 - ((resets_at - now) / dur)
+
+        scoped_pct = None
+        if scoped and (not scoped.get('resets_at') or scoped['resets_at'] > now):
+            scoped_pct = float(scoped.get('used_percent', 0.0))
+
+        bar = render_limit_bar(bar_w, used_show, pace_frac, scoped_pct, acc['brand'])
+        pcol = RED if used_show >= 90 else (YELLOW if used_show >= 70 else TEXT)
+        pct_s = f'{fg(pcol)}{used_show:>3.0f}%{RST}'
+
+        # Single crisp forecast word
+        if fc and fc.get('projected') is not None:
+            proj = float(fc['projected'])
+            p_out = float(fc.get('p_out') or 0.0) * 100.0
+            hit = fmt_hit_short(fc.get('hits_at'), now)
+            if hit and p_out >= 50:
+                fcol = RED if p_out >= 75 else YELLOW
+                fc_s = f'{fg(fcol)}hits {hit}{RST}'
+            elif proj >= 100:
+                fc_s = f'{fg(YELLOW)}→ {proj:.0f}%{RST}'
+            else:
+                fc_s = f'{fg(GREEN)}on pace{RST}'
+        elif pace_frac is not None and used7 is not None:
+            delta = used7 - pace_frac * 100.0
+            if delta <= -5:
+                fc_s = f'{fg(GREEN)}under{RST}'
+            elif delta >= 5:
+                fc_s = f'{fg(YELLOW)}+{delta:.0f}% hot{RST}'
+            else:
+                fc_s = f'{fg(SUBTEXT)}on pace{RST}'
+        else:
+            fc_s = f'{fg(DIM)}5h{RST}'
+
+        left_col.append(
+            f'{name_part}  {bar}  {pct_s}  {pad_or_clip(fc_s, fc_w)}  {fg(FAINT)}{reset_s:>{rst_w}}{RST}'
+        )
+
+    # Quiet activity heatmap below limits when there is vertical breathing room
+    avail_bottom = rows - len(out) - 3
+    if avail_bottom >= 16:
+        max_hm_w = max(6, min(16, (left_w - 4) // 2))
+        hm_rows, peak_note = render_compact_heatmap(data['heatmap'], max_weeks=max_hm_w)
+        left_col.append('')
+        left_col.append('')
+        left_col.append(section_rule('activity', peak_note, left_w))
+        left_col.append('')
+        left_col.extend(hm_rows)
+
+    # RIGHT COLUMN: Ranked Top Models + quiet Machines line
+    right_col = [section_rule('models', range_name, right_w), '']
+    models = data['models']
+    total_win = max(1, totals['window'])
+    top_tok = models[0][2] if models else 1
+    max_models = 5 if avail_bottom >= 16 else 4
+
+    for prov, model, tok in models[:max_models]:
+        p_key = (prov or '').lower()
+        m_low = (model or '').lower()
+        if 'codex' in p_key or 'gpt' in m_low or 'codex' in m_low:
+            icon, col = ICON_CODEX, BRAND['codex']
+        elif 'anti' in p_key or 'agy' in p_key or 'gemini' in m_low:
+            icon, col = ICON_AGY, BRAND['antigravity']
+        elif 'claude' in p_key:
+            icon, col = ICON_CLAUDE, BRAND['claude']
+        else:
+            icon, col = ICON_OPENCODE, BRAND['opencode']
+        pct = (tok / total_win) * 100.0
+        stats = f'{fmt_tokens(tok):>6}  {pct:>2.0f}%'
+        nb = max(8, right_w - len(stats) - 4)
+        mname = trunc_plain(str(model or 'unknown'), nb)
+        right_col.append(
+            f'{fg(col)}{icon}{RST} {fg(TEXT)}{mname:<{nb}}{RST}  '
+            f'{fg(SUBTEXT)}{fmt_tokens(tok):>6}{RST}  {fg(DIM)}{pct:>2.0f}%{RST}'
+        )
+        right_col.append('  ' + sleek_bar(max(8, right_w - 2), tok / top_tok, col))
+        if avail_bottom >= 18:
+            right_col.append('')
+
+    hosts = data['hosts']
+    if hosts:
+        if right_col and right_col[-1] != '':
+            right_col.append('')
+        h_total = max(1, sum(t for _, t in hosts))
+        bits = []
+        for idx, (hname, htok) in enumerate(hosts[:2]):
+            hpct = (htok / h_total) * 100.0
+            short_h = 'Mac' if 'mac' in hname.lower() else hname.split('.')[0].capitalize()
+            hicon = ICON_MAC if 'mac' in hname.lower() else ICON_LINUX
+            hcol = SUBTEXT if idx == 0 else DIM
+            bits.append(f'{fg(hcol)}{hicon} {short_h} {hpct:.0f}%{RST}')
+        right_col.append(section_rule('machines', '', right_w))
+        right_col.append('')
+        right_col.append('    '.join(bits))
+
+    col_h = max(len(left_col), len(right_col))
+    while len(left_col) < col_h:
+        left_col.append('')
+    while len(right_col) < col_h:
+        right_col.append('')
+
+    for lc, rc in zip(left_col, right_col):
+        out.append(margin + pad_or_clip(lc, left_w) + (' ' * gutter) + pad_or_clip(rc, right_w))
+
+    # Pin quiet footer to bottom row when space permits
+    while len(out) < rows - 2:
+        out.append('')
+    footer = f'{fg(FAINT)}1 24h   2 7d   3 30d   4 all   ·   r refresh   ·   esc back{RST}'
+    out.append(margin + footer)
+
+    return '\r\n'.join(out[:rows])
+
+
+def run_tui():
+    range_idx = 1  # default 7d
+    resized = [True]
+
+    def on_winch(_sig, _frame):
+        resized[0] = True
+
+    signal.signal(signal.SIGWINCH, on_winch)
+    fd = sys.stdin.fileno()
+    old = termios.tcgetattr(fd)
+    try:
+        tty.setraw(fd)
+        sys.stdout.write('\033[?1049h\033[?25l\033[48;2;0;0;0m\033[2J\033[H')
+        sys.stdout.flush()
+
+        last_fetch = 0.0
+        data = None
+        dirty = True
+
+        while True:
+            now_m = time.monotonic()
+            if data is None or now_m - last_fetch >= 15.0:
+                data = load_data(RANGES[range_idx][2])
+                last_fetch = now_m
+                dirty = True
+
+            if dirty or resized[0]:
+                resized[0] = False
+                dirty = False
+                sz = shutil.get_terminal_size((140, 42))
+                frame = render_frame(data, range_idx, sz.columns, sz.lines)
+                sys.stdout.write('\033[H\033[48;2;0;0;0m\033[2J' + frame)
+                sys.stdout.flush()
+
+            ready, _, _ = select.select([fd], [], [], 0.25)
+            if not ready:
+                continue
+            ch = os.read(fd, 16)
+            if not ch:
+                break
+            if ch in (b'q', b'Q', b'\x03', b'\x1b'):
+                break
+            if ch in (b'1', b'2', b'3', b'4'):
+                new_idx = int(ch.decode()) - 1
+                if new_idx != range_idx:
+                    range_idx = new_idx
+                    data = None
+                    dirty = True
+            elif ch in (b'\t', b'\x1b[C', b'l'):
+                range_idx = (range_idx + 1) % len(RANGES)
+                data = None
+                dirty = True
+            elif ch in (b'\x1b[Z', b'\x1b[D', b'h'):
+                range_idx = (range_idx - 1) % len(RANGES)
+                data = None
+                dirty = True
+            elif ch in (b'r', b'R'):
+                data = None
+                dirty = True
+    finally:
+        termios.tcsetattr(fd, termios.TCSADRAIN, old)
+        sys.stdout.write('\033[?25h\033[0m\033[?1049l')
+        sys.stdout.flush()
+
+
+def main():
+    if '--snapshot' in sys.argv:
+        idx = 1
+        for i, (_, name, _) in enumerate(RANGES):
+            if f'--{name.lower()}' in sys.argv:
+                idx = i
+        data = load_data(RANGES[idx][2])
+        print(render_frame(data, idx, 132, 42))
+        return
+    run_tui()
+
+
+if __name__ == '__main__':
+    main()

@@ -341,6 +341,85 @@ impl ClientShellState {
         let entry = self.triage.mark_handled(key, fb, seq);
         self.mark_session_companions_handled(&endpoint_id, &pane_id);
         self.sync_triage_metadata(&endpoint_id, &pane_id, &entry, outcome);
+        self.focus_next_attention_agent_if_other(&endpoint_id, &pane_id, outcome);
+    }
+
+    /// Jump to the highest-priority `Blocked` or un-seen `Done` session across all
+    /// online machines. If none need attention (or we're already on the only one),
+    /// bounce back to the session we jumped from.
+    pub(super) fn jump_next_attention_or_bounce(&mut self, outcome: &mut ClientShellInput) {
+        let current_ep = self.active_endpoint_id.clone();
+        let current_pane = self.focused_session_pane_id();
+        if let Some((next_ep, next_pane)) =
+            self.find_next_attention_agent(&current_ep, current_pane.as_deref())
+        {
+            if let Some(pane) = current_pane {
+                self.last_attention_origin = Some((current_ep, pane));
+            }
+            let target_pane = self.session_click_target(&next_ep, next_pane);
+            self.focus_or_activate(
+                next_ep,
+                ClientEndpointFocusTarget::Pane(target_pane),
+                outcome,
+            );
+            return;
+        }
+        if let Some((origin_ep, origin_pane)) = self.last_attention_origin.take() {
+            let is_other =
+                origin_ep != current_ep || Some(origin_pane.as_str()) != current_pane.as_deref();
+            if is_other && self.find_endpoint_agent(&origin_ep, &origin_pane).is_some() {
+                self.focus_or_activate(
+                    origin_ep,
+                    ClientEndpointFocusTarget::Pane(origin_pane),
+                    outcome,
+                );
+            }
+        }
+    }
+
+    fn find_next_attention_agent(
+        &self,
+        exclude_endpoint: &ClientEndpointId,
+        exclude_pane: Option<&str>,
+    ) -> Option<(ClientEndpointId, String)> {
+        use crate::api::schema::AgentStatus;
+        let targets = super::aggregate_navigation::online_agent_targets_triaged(
+            &self.endpoints,
+            &self.active_endpoint_id,
+            self.config.agent_panel_sort,
+            &self.triage,
+            self.config.agent_first_sidebar,
+        );
+        targets.into_iter().find_map(|target| {
+            if &target.endpoint_id == exclude_endpoint
+                && exclude_pane == Some(target.pane_id.as_str())
+            {
+                return None;
+            }
+            let agent = self.find_endpoint_agent(&target.endpoint_id, &target.pane_id)?;
+            let row_state = self.triage.row_state(&target.endpoint_id, agent);
+            let needs_attention = row_state.status == AgentStatus::Blocked
+                || (row_state.status == AgentStatus::Done && !row_state.seen);
+            needs_attention.then_some((target.endpoint_id, target.pane_id))
+        })
+    }
+
+    fn focus_next_attention_agent_if_other(
+        &mut self,
+        handled_endpoint: &ClientEndpointId,
+        handled_pane: &str,
+        outcome: &mut ClientShellInput,
+    ) {
+        if let Some((next_ep, next_pane)) =
+            self.find_next_attention_agent(handled_endpoint, Some(handled_pane))
+        {
+            let target_pane = self.session_click_target(&next_ep, next_pane);
+            self.focus_or_activate(
+                next_ep,
+                ClientEndpointFocusTarget::Pane(target_pane),
+                outcome,
+            );
+        }
     }
 
     pub(super) fn toggle_focused_agent_lane(

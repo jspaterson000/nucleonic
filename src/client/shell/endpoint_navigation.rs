@@ -133,7 +133,7 @@ impl ClientShellState {
 
     /// The pane to focus when you click a split session's row: a pane that needs
     /// you or has just finished, else the pane you were in, else the lead.
-    fn session_click_target(&self, endpoint_id: &ClientEndpointId, lead: String) -> String {
+    pub(super) fn session_click_target(&self, endpoint_id: &ClientEndpointId, lead: String) -> String {
         use crate::api::schema::AgentStatus;
         let Some(snapshot) = self
             .endpoints

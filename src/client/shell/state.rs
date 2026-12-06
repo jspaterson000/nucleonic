@@ -102,6 +102,8 @@ pub(super) struct ShellHitMap {
     pub(super) agent_max_scroll: usize,
     pub(super) agent_sort_toggle: Rect,
     pub(super) later_toggle: Rect,
+    pub(super) usage_panel: Rect,
+    pub(super) usage_rows: Vec<(Rect, usize)>,
     pub(super) sidebar_divider: Rect,
     pub(super) sidebar_section_divider: Rect,
     pub(super) sidebar_toggle: Rect,
@@ -918,6 +920,15 @@ pub(crate) struct ClientShellState {
     /// Last session targeted by Option+Up/Down while awaiting server focus confirmation,
     /// so rapid or cross-machine stepping never stalls or double-hits the same row.
     pub(super) pending_agent_focus: Option<(ClientEndpointId, String, std::time::Instant)>,
+    /// Where we jumped from when using "Next needs me" (Alt+J / Cmd+J), so pressing
+    /// it again when caught up bounces right back to where we were working.
+    pub(super) last_attention_origin: Option<(ClientEndpointId, String)>,
+    /// Usage panel row currently under the pointer (shows live 7-day pacing telemetry).
+    pub(super) hovered_usage_row: Option<usize>,
+    /// Sidebar session row currently under the pointer (subtle hover highlight).
+    pub(super) hovered_agent: Option<(ClientEndpointId, String)>,
+    /// Sidebar machine row currently under the pointer (subtle hover highlight).
+    pub(super) hovered_machine: Option<ClientEndpointId>,
     pub(super) tab_scroll: usize,
     pub(super) mobile_switcher_scroll: usize,
     pub(super) reveal_focused_workspace: bool,
@@ -1102,6 +1113,10 @@ impl ClientShellState {
             agent_scroll: 0,
             pending_agent_reveal: None,
             pending_agent_focus: None,
+            last_attention_origin: None,
+            hovered_usage_row: None,
+            hovered_agent: None,
+            hovered_machine: None,
             tab_scroll: 0,
             mobile_switcher_scroll: 0,
             reveal_focused_workspace: true,

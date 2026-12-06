@@ -331,7 +331,15 @@ fn draw_bar(
 
 /// Minimalistic one-line-per-account usage panel:
 /// bar (7d) + 5h % (where applicable) + 7d % + time until weekly reset.
-pub(super) fn render(buffer: &mut Buffer, area: Rect, usage: &Usage, palette: &Palette) -> Rect {
+/// Hovering a row replaces the top rule with live 7-day pacing telemetry for that account.
+pub(super) fn render(
+    buffer: &mut Buffer,
+    area: Rect,
+    usage: &Usage,
+    hovered_row: Option<usize>,
+    hits: Option<&mut ShellHitMap>,
+    palette: &Palette,
+) -> Rect {
     if !usage.enabled || area.width < 28 {
         return area;
     }
@@ -450,49 +458,82 @@ pub(super) fn render(buffer: &mut Buffer, area: Rect, usage: &Usage, palette: &P
     let bar_end = scoped_x.saturating_sub(1);
     let bar_w = bar_end.saturating_sub(bar_x);
 
-    // Top rule with subtle lowercase title, optional banked count, and aligned column headers.
-    put_text(
-        buffer,
-        panel.x,
-        panel.y,
-        panel.width,
-        &"─".repeat(panel.width as usize),
-        faint,
-    );
-    put_text(buffer, panel.x + 1, panel.y, 7, " usage ", dim);
-    let banked_source = rows
-        .iter()
-        .find_map(|r| r.provider.banked_resets.as_ref().filter(|b| b.available_count > 0));
-    if let Some(banked) = banked_source {
-        let n = banked.available_count;
-        let soon = banked
-            .next_expiry
-            .is_some_and(|e| e > usage.now && e - usage.now < 2 * 86_400);
-        let text = format!("· \u{f099b}{n} ");
-        let len = text.chars().count() as u16;
-        if panel.x + 8 + len < w5_x {
-            put_text(
-                buffer,
-                panel.x + 8,
-                panel.y,
-                len,
-                &text,
-                if soon {
-                    Style::default().fg(palette.yellow)
-                } else {
-                    dim
-                },
-            );
+    // Top rule: shows live 7-day pacing telemetry when hovering an account row,
+    // otherwise subtle lowercase "usage", banked resets, and 5h / 7d / reset headers.
+    let hovered_info = hovered_row
+        .and_then(|idx| rows.get(idx))
+        .and_then(|row| pacing_hover_label(row.provider, usage.now, palette));
+    if let Some((text, style)) = hovered_info {
+        let hover_bg = ratatui::style::Color::Rgb(16, 16, 18);
+        buffer.set_style(
+            Rect::new(panel.x, panel.y, panel.width, 1),
+            Style::default().bg(hover_bg),
+        );
+        put_text(
+            buffer,
+            panel.x + 1,
+            panel.y,
+            panel.width.saturating_sub(2),
+            &text,
+            style.bg(hover_bg),
+        );
+    } else {
+        put_text(
+            buffer,
+            panel.x,
+            panel.y,
+            panel.width,
+            &"─".repeat(panel.width as usize),
+            faint,
+        );
+        put_text(buffer, panel.x + 1, panel.y, 7, " usage ", dim);
+        let banked_source = rows
+            .iter()
+            .find_map(|r| r.provider.banked_resets.as_ref().filter(|b| b.available_count > 0));
+        if let Some(banked) = banked_source {
+            let n = banked.available_count;
+            let soon = banked
+                .next_expiry
+                .is_some_and(|e| e > usage.now && e - usage.now < 2 * 86_400);
+            let text = format!("· \u{f099b}{n} ");
+            let len = text.chars().count() as u16;
+            if panel.x + 8 + len < w5_x {
+                put_text(
+                    buffer,
+                    panel.x + 8,
+                    panel.y,
+                    len,
+                    &text,
+                    if soon {
+                        Style::default().fg(palette.yellow)
+                    } else {
+                        dim
+                    },
+                );
+            }
         }
+        if show_5h_col {
+            put_text(buffer, w5_x + w5_w - 2, panel.y, 2, "5h", dim);
+        }
+        put_text(buffer, w7_x + w7_w - 2, panel.y, 2, "7d", dim);
+        put_text(buffer, reset_x, panel.y, reset_w, "reset", dim);
     }
-    if show_5h_col {
-        put_text(buffer, w5_x + w5_w - 2, panel.y, 2, "5h", dim);
-    }
-    put_text(buffer, w7_x + w7_w - 2, panel.y, 2, "7d", dim);
-    put_text(buffer, reset_x, panel.y, reset_w, "reset", dim);
 
+    let mut hits = hits;
+    if let Some(hits) = hits.as_deref_mut() {
+        hits.usage_panel = panel;
+    }
     let mut y = panel.y + 1;
-    for row in &rows {
+    for (row_idx, row) in rows.iter().enumerate() {
+        let row_rect = Rect::new(panel.x, y, panel.width, 1);
+        if let Some(hits) = hits.as_deref_mut() {
+            hits.usage_rows.push((row_rect, row_idx));
+        }
+        let is_hovered = hovered_row == Some(row_idx);
+        let row_bg = is_hovered.then_some(ratatui::style::Color::Rgb(18, 18, 20));
+        if let Some(bg) = row_bg {
+            buffer.set_style(row_rect, Style::default().bg(bg));
+        }
         let provider = row.provider;
         let age = usage.now.saturating_sub(provider.checked_at);
         // Only age greys a row so transient refresh failures do not flicker the panel.
@@ -503,23 +544,17 @@ pub(super) fn render(buffer: &mut Buffer, area: Rect, usage: &Usage, palette: &P
         } else {
             shade(row.icon_rgb, 1.0)
         };
-        put_text(
-            buffer,
-            icon_x,
-            y,
-            1,
-            row.icon,
-            Style::default().fg(icon_color),
-        );
+        let mut icon_style = Style::default().fg(icon_color);
+        if let Some(bg) = row_bg {
+            icon_style = icon_style.bg(bg);
+        }
+        put_text(buffer, icon_x, y, 1, row.icon, icon_style);
         if let Some((tag, rgb)) = row.tag {
-            put_text(
-                buffer,
-                icon_x + 1,
-                y,
-                1,
-                tag,
-                Style::default().fg(shade(rgb, 1.0)),
-            );
+            let mut tag_style = Style::default().fg(shade(rgb, 1.0));
+            if let Some(bg) = row_bg {
+                tag_style = tag_style.bg(bg);
+            }
+            put_text(buffer, icon_x + 1, y, 1, tag, tag_style);
         }
 
         let w7 = weekly_window(provider);
@@ -530,7 +565,11 @@ pub(super) fn render(buffer: &mut Buffer, area: Rect, usage: &Usage, palette: &P
             } else {
                 provider.status.as_str()
             };
-            put_text(buffer, bar_x, y, end.saturating_sub(bar_x), status, dim);
+            let mut status_style = dim;
+            if let Some(bg) = row_bg {
+                status_style = status_style.bg(bg);
+            }
+            put_text(buffer, bar_x, y, end.saturating_sub(bar_x), status, status_style);
             y += 1;
             continue;
         };
@@ -549,6 +588,7 @@ pub(super) fn render(buffer: &mut Buffer, area: Rect, usage: &Usage, palette: &P
             quiet,
             palette,
         );
+        draw_pacing_tick(buffer, bar_x, y, bar_w, primary, usage.now, quiet, is_hovered, palette);
         if let Some(scoped) = provider.scoped.first() {
             draw_scoped(
                 buffer,
@@ -638,6 +678,14 @@ pub(super) fn render(buffer: &mut Buffer, area: Rect, usage: &Usage, palette: &P
             &reset,
             dim,
         );
+        if let Some(bg) = row_bg {
+            // Re-apply subtle hover background across all cells on this row without touching fg.
+            for cx in row_rect.left()..row_rect.right() {
+                if let Some(cell) = buffer.cell_mut((cx, y)) {
+                    cell.set_bg(bg);
+                }
+            }
+        }
         y += 1;
     }
 
@@ -650,6 +698,100 @@ struct ScopedAt {
     bar_w: u16,
     text_x: u16,
     text_w: u16,
+}
+
+/// Live 1-line pacing summary shown on the usage header when hovering an account row.
+fn pacing_hover_label(provider: &Provider, now: u64, palette: &Palette) -> Option<(String, Style)> {
+    let w7 = weekly_window(provider);
+    if let Some(w) = w7 {
+        let resets_at = w.resets_at.filter(|&r| r > now)?;
+        let duration_secs = w.minutes.saturating_mul(60);
+        if duration_secs == 0 {
+            return None;
+        }
+        let remaining = resets_at - now;
+        let elapsed_pct = ((1.0 - (remaining as f64 / duration_secs as f64)) * 100.0).clamp(0.0, 100.0);
+        let used = w.used_percent.clamp(0.0, 100.0);
+        let delta = used - elapsed_pct;
+        let proj = if elapsed_pct >= 5.0 {
+            Some(((used / elapsed_pct) * 100.0).round() as u64)
+        } else {
+            None
+        };
+        let proj_str = proj
+            .map(|p| format!(" (~{p}%)"))
+            .unwrap_or_default();
+        let (status, color) = if delta <= -5.0 {
+            (format!("{}% under", (-delta).round() as i64), palette.green)
+        } else if delta >= 5.0 {
+            let col = if proj.is_some_and(|p| p >= 115) || delta >= 20.0 {
+                palette.red
+            } else {
+                palette.yellow
+            };
+            (format!("+{}% hot", delta.round() as i64), col)
+        } else {
+            ("on pace".to_owned(), palette.text)
+        };
+        return Some((
+            format!("│ {:.0}% wk · {status}{proj_str}", elapsed_pct),
+            Style::default().fg(color),
+        ));
+    }
+    if let Some(s) = session_window(provider) {
+        let reset = s
+            .resets_at
+            .filter(|&r| r > now)
+            .map(|r| short_countdown(r - now))
+            .unwrap_or_else(|| "—".into());
+        return Some((
+            format!("5h window · {:.0}% used · resets {reset}", s.used_percent.clamp(0.0, 100.0)),
+            Style::default().fg(palette.subtext0),
+        ));
+    }
+    None
+}
+
+/// Subtle pacing marker on weekly bars: a quiet `│` showing how far through the
+/// 7-day window we currently are. Bar left of the tick = on pace; past it = burning hot.
+#[allow(clippy::too_many_arguments)]
+fn draw_pacing_tick(
+    buffer: &mut Buffer,
+    bar_x: u16,
+    y: u16,
+    bar_w: u16,
+    window: &Window,
+    now: u64,
+    quiet: bool,
+    highlighted: bool,
+    palette: &Palette,
+) {
+    if quiet || bar_w < 6 || window.minutes < 1440 {
+        return;
+    }
+    let Some(resets_at) = window.resets_at.filter(|&r| r > now) else {
+        return;
+    };
+    let duration_secs = window.minutes.saturating_mul(60);
+    if duration_secs == 0 {
+        return;
+    }
+    let remaining = resets_at - now;
+    if remaining >= duration_secs {
+        return;
+    }
+    let elapsed_frac = 1.0 - (remaining as f64 / duration_secs as f64);
+    if elapsed_frac <= 0.03 || elapsed_frac >= 0.97 {
+        return;
+    }
+    let offset = (elapsed_frac * f64::from(bar_w)).round() as u16;
+    let x = bar_x + offset.min(bar_w - 1);
+    let fg = if highlighted {
+        palette.text
+    } else {
+        ratatui::style::Color::Rgb(118, 118, 122)
+    };
+    put_text(buffer, x, y, 1, "│", Style::default().fg(fg));
 }
 
 /// A per-model limit on its account's line: a lavender tick on the bar where its
@@ -715,7 +857,7 @@ mod tests {
         let palette = ClientShellConfig::from_config(&Config::default()).palette;
         let area = Rect::new(0, 0, width, 30);
         let mut buffer = Buffer::empty(area);
-        let rest = render(&mut buffer, area, &usage, &palette);
+        let rest = render(&mut buffer, area, &usage, None, None, &palette);
         let lines = (rest.bottom()..area.height)
             .map(|y| {
                 (0..width)
@@ -724,6 +866,38 @@ mod tests {
             })
             .collect();
         (lines, rest)
+    }
+
+    #[test]
+    fn weekly_bar_shows_pacing_tick_mid_window() {
+        let now = 1_760_000_000;
+        let half_week = 10080 * 60 / 2;
+        let data = format!(
+            r#"{{"claude":{{"checked_at":{now},"windows":[{{"minutes":10080,"used_percent":20,"resets_at":{}}}]}}}}"#,
+            now + half_week
+        );
+        let (lines, _) = usage_lines(&data, now, 48);
+        assert!(
+            lines[1].contains('│'),
+            "expected pacing tick on weekly bar: {:?}",
+            lines[1]
+        );
+        // Hovering row 0 replaces the header with live pacing telemetry.
+        let usage = Usage {
+            enabled: true,
+            now,
+            snapshot: serde_json::from_str(&data).unwrap(),
+            ..Default::default()
+        };
+        let palette = ClientShellConfig::from_config(&Config::default()).palette;
+        let area = Rect::new(0, 0, 48, 30);
+        let mut buffer = Buffer::empty(area);
+        let rest = render(&mut buffer, area, &usage, Some(0), None, &palette);
+        let header: String = (0..48).map(|x| buffer[(x, rest.bottom())].symbol()).collect();
+        assert!(
+            header.contains("50% wk") && header.contains("under"),
+            "expected hover pacing telemetry in header: {header:?}"
+        );
     }
 
     #[test]
@@ -831,7 +1005,7 @@ mod tests {
             let palette = ClientShellConfig::from_config(&Config::default()).palette;
             let area = Rect::new(0, 0, 40, 30);
             let mut buffer = Buffer::empty(area);
-            render(&mut buffer, area, &usage, &palette);
+            render(&mut buffer, area, &usage, None, None, &palette);
             buffer[(4, 28)].fg // the Claude bar row (rule at 27, Codex at 29)
         };
         assert_eq!(colour(reading("")), colour(reading("unavailable")));

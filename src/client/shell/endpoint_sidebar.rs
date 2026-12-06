@@ -256,7 +256,14 @@ pub(super) fn render_expanded(
         state.sidebar_section_split,
         config.agent_first_sidebar,
     );
-    let detail_area = super::usage::render(buffer, detail_area, state.usage, palette);
+    let detail_area = super::usage::render(
+        buffer,
+        detail_area,
+        state.usage,
+        state.hovered_usage_row,
+        Some(hits),
+        palette,
+    );
     hits.sidebar_section_divider = crate::ui::sidebar_section_divider_rect(
         area,
         state.sidebar_section_split,
@@ -271,19 +278,26 @@ pub(super) fn render_expanded(
             &"─".repeat(workspace_area.width as usize),
             Style::default().fg(palette.surface_dim),
         );
+        put_text(
+            buffer,
+            workspace_area.x.saturating_add(1),
+            workspace_area.y,
+            workspace_area.width.saturating_sub(1),
+            " machines ",
+            Style::default().fg(palette.overlay0),
+        );
+    } else {
+        put_text(
+            buffer,
+            workspace_area.x,
+            workspace_area.y,
+            workspace_area.width,
+            " machines",
+            Style::default()
+                .fg(palette.overlay0)
+                .add_modifier(Modifier::BOLD),
+        );
     }
-    put_text(
-        buffer,
-        workspace_area.x,
-        workspace_area
-            .y
-            .saturating_add(u16::from(config.agent_first_sidebar)),
-        workspace_area.width,
-        " machines",
-        Style::default()
-            .fg(palette.overlay0)
-            .add_modifier(Modifier::BOLD),
-    );
 
     if config.agent_first_sidebar {
         render_machine_summaries(buffer, workspace_area, config, state, hits);
@@ -603,6 +617,7 @@ pub(super) fn render_expanded(
         state.active_endpoint_id,
         config,
         state.triage,
+        state.hovered_agent,
         state.agent_scroll,
         hits,
     );
@@ -703,15 +718,13 @@ fn render_endpoint_row(
     )
 }
 
-/// Compact machines box (agent-first sidebar): one line per machine, no space rows.
-/// The agents list above already shows every session, so this only answers "which
-/// machines are up and how busy are they". Click a machine to jump to it.
+/// Compact Omarchy-style machines box (agent-first sidebar):
 ///
-///  machines
-///  ● Mac        2 sessions · 1 working
-///  ● Remote     1 session
+/// ─ machines ───────────────────────────────────
+/// ▎  Mac                       8 · 1 working  ●
+///    Nebula                            idle   ●
 ///
-///  + new shell              ⌥N   menu «
+///   + new  ⌘N                           menu  «
 fn render_machine_summaries(
     buffer: &mut Buffer,
     area: Rect,
@@ -722,17 +735,11 @@ fn render_machine_summaries(
     let palette = &config.palette;
     let body = Rect::new(
         area.x,
-        area.y.saturating_add(WORKSPACE_HEADER_ROWS),
+        area.y.saturating_add(1),
         area.width,
-        area.height.saturating_sub(WORKSPACE_HEADER_ROWS + 1),
+        area.height.saturating_sub(2),
     );
     hits.workspace_body = body;
-    let name_width = state
-        .endpoints
-        .iter()
-        .map(|e| display_width(&machine_name(e)))
-        .max()
-        .unwrap_or(0);
     for (index, endpoint) in state.endpoints.iter().enumerate() {
         let y = body.y.saturating_add(index as u16);
         if y >= body.bottom() {
@@ -740,10 +747,36 @@ fn render_machine_summaries(
         }
         let rect = Rect::new(body.x, y, body.width, 1);
         let active = &endpoint.endpoint_id == state.active_endpoint_id;
-        if active && state.endpoints.len() > 1 {
-            buffer.set_style(rect, Style::default().bg(palette.active_row_bg));
+        let hovered = state
+            .hovered_machine
+            .is_some_and(|id| id == &endpoint.endpoint_id);
+        let row_bg = if active && state.endpoints.len() > 1 {
+            Some(palette.active_row_bg)
+        } else if hovered {
+            Some(ratatui::style::Color::Rgb(14, 14, 16))
+        } else {
+            None
+        };
+        if let Some(bg) = row_bg {
+            buffer.set_style(rect, Style::default().bg(bg));
         }
-        // The local server is always reachable (the old tree never showed a badge for it).
+        let with_bg = |style: Style| match row_bg {
+            Some(bg) => style.bg(bg),
+            None => style,
+        };
+
+        // Active focus rail matches the session rows above.
+        if active && state.endpoints.len() > 1 {
+            put_text(
+                buffer,
+                rect.x,
+                y,
+                1,
+                "▎",
+                with_bg(Style::default().fg(palette.accent)),
+            );
+        }
+
         let status = if endpoint.endpoint_id.is_local() {
             ClientEndpointStatus::Online
         } else {
@@ -751,32 +784,58 @@ fn render_machine_summaries(
         };
         let (glyph, status_text, color) = endpoint_status_presentation(status, palette);
         let auth_needed = state.machine_diagnostics.required_for(endpoint);
-        put_text(
-            buffer,
-            rect.x,
-            y,
-            3,
-            &format!(" {glyph}"),
-            Style::default().fg(color),
-        );
-        let name = machine_name(endpoint);
         let offline = status != ClientEndpointStatus::Online;
+
+        let name = machine_name(endpoint);
+        let os_glyph = if name.eq_ignore_ascii_case("mac")
+            || (endpoint.endpoint_id.is_local() && cfg!(target_os = "macos"))
+        {
+            "\u{f179}"
+        } else {
+            "\u{e712}"
+        };
+        let icon_fg = if offline {
+            palette.overlay0
+        } else if active {
+            palette.text
+        } else {
+            palette.subtext0
+        };
         put_text(
             buffer,
-            rect.x.saturating_add(3),
+            rect.x.saturating_add(2),
             y,
-            rect.width.saturating_sub(3),
-            &name,
-            Style::default()
-                .fg(if offline {
-                    palette.overlay0
-                } else {
-                    palette.text
-                })
-                .add_modifier(Modifier::BOLD),
+            2,
+            os_glyph,
+            with_bg(Style::default().fg(icon_fg)),
         );
-        let detail_x = rect.x.saturating_add(3 + name_width as u16 + 3);
-        let detail_width = rect.right().saturating_sub(detail_x);
+        let name_style = if offline {
+            Style::default().fg(palette.overlay0)
+        } else if active {
+            Style::default()
+                .fg(palette.text)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(palette.subtext0)
+        };
+        let name_x = rect.x.saturating_add(4);
+        let name_w = display_width(&name).min(rect.right().saturating_sub(name_x));
+        put_text(buffer, name_x, y, name_w, &name, with_bg(name_style));
+
+        // Right-aligned status dot (2 cols from edge) + quiet summary right before it.
+        let dot_color = if auth_needed { palette.red } else { color };
+        let dot_x = rect.right().saturating_sub(2);
+        if dot_x > name_x + name_w {
+            put_text(
+                buffer,
+                dot_x,
+                y,
+                1,
+                glyph,
+                with_bg(Style::default().fg(dot_color)),
+            );
+        }
+
         let (detail, detail_style, red_prefix) = if auth_needed {
             (
                 "needs sign-in".to_owned(),
@@ -787,21 +846,39 @@ fn render_machine_summaries(
             (status_text.to_owned(), Style::default().fg(color), 0)
         } else {
             let (detail, red_prefix) = session_summary(endpoint, active);
-            (detail, Style::default().fg(palette.overlay0), red_prefix)
+            let style = if detail == "idle" {
+                Style::default().fg(palette.surface1)
+            } else {
+                Style::default().fg(palette.overlay0)
+            };
+            (detail, style, red_prefix)
         };
-        put_text(buffer, detail_x, y, detail_width, &detail, detail_style);
-        if red_prefix > 0 {
-            // Only "1 needs you" is red; the counts stay grey.
-            let red: String = detail.chars().take(red_prefix).collect();
+
+        let avail = dot_x.saturating_sub(name_x + name_w + 3);
+        let detail_w = display_width(&detail).min(avail);
+        if detail_w > 0 {
+            let detail_x = dot_x.saturating_sub(detail_w + 2);
             put_text(
                 buffer,
                 detail_x,
                 y,
-                detail_width.min(red_prefix as u16),
-                &red,
-                Style::default().fg(palette.red),
+                detail_w,
+                &detail,
+                with_bg(detail_style),
             );
+            if red_prefix > 0 {
+                let red: String = detail.chars().take(red_prefix).collect();
+                put_text(
+                    buffer,
+                    detail_x,
+                    y,
+                    detail_w.min(red_prefix as u16),
+                    &red,
+                    with_bg(Style::default().fg(palette.red)),
+                );
+            }
         }
+
         hits.machines.push(MachineHit {
             rect,
             status_badge: Rect::default(),
@@ -812,8 +889,14 @@ fn render_machine_summaries(
 
     let footer_y = area.bottom().saturating_sub(1);
     if config.mouse_capture && area.height > 0 {
-        let label = " + new shell";
-        hits.new_workspace = Rect::new(area.x, footer_y, display_width(label).min(area.width), 1);
+        let label = "  + new";
+        let hint = if cfg!(target_os = "macos") {
+            "  \u{2318}N"
+        } else {
+            "  \u{2325}N"
+        };
+        let btn_w = (display_width(label).saturating_add(display_width(hint))).min(area.width);
+        hits.new_workspace = Rect::new(area.x, footer_y, btn_w, 1);
         put_text(
             buffer,
             area.x,
@@ -822,11 +905,22 @@ fn render_machine_summaries(
             label,
             Style::default().fg(palette.overlay0),
         );
+        let hint_x = area.x.saturating_add(display_width(label));
+        if hint_x < area.right() {
+            put_text(
+                buffer,
+                hint_x,
+                footer_y,
+                area.right().saturating_sub(hint_x),
+                hint,
+                Style::default().fg(palette.surface_dim),
+            );
+        }
         let footer_area = Rect {
-            width: area.width.saturating_sub(2),
+            width: area.width.saturating_sub(3),
             ..area
         };
-        let menu_width = 6u16.min(footer_area.width);
+        let menu_width = 5u16.min(footer_area.width);
         hits.global_launcher = Rect::new(
             footer_area.right().saturating_sub(menu_width),
             footer_y,
@@ -839,18 +933,6 @@ fn render_machine_summaries(
             footer_y,
             "menu",
             Style::default().fg(palette.overlay0),
-        );
-        let hint = "\u{2325}N";
-        let hint_x = footer_area
-            .right()
-            .saturating_sub(menu_width + 1 + display_width(hint) as u16);
-        put_text(
-            buffer,
-            hint_x,
-            footer_y,
-            3,
-            hint,
-            Style::default().fg(palette.surface_dim),
         );
     }
 }
@@ -919,7 +1001,7 @@ fn session_summary(endpoint: &ClientShellEndpoint, active: bool) -> (String, usi
         parts.push(format!("{working} working"));
     }
     parts.push(match sessions.len() {
-        0 => "no sessions".to_owned(),
+        0 => "idle".to_owned(),
         1 => "1 session".to_owned(),
         n => format!("{n} sessions"),
     });

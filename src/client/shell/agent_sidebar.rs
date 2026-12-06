@@ -23,6 +23,8 @@ pub(super) struct AgentRow {
     pub(super) lane: AgentLane,
     pub(super) manual_status: Option<ManualStatus>,
     pub(super) age: Option<String>,
+    /// Whisper-quiet host glyph shown only on remote (non-local) sessions.
+    pub(super) remote_glyph: Option<String>,
     pub(super) compact_title: String,
     /// Provider logos, lead pane first. Two or more when the tab is split.
     pub(super) agent_icons: Vec<AgentIcon>,
@@ -38,6 +40,8 @@ pub(super) struct AgentIcon {
     pub(super) glyph: String,
     pub(super) color: Color,
     pub(super) model_name: Option<String>,
+    /// Optional 1-char account tag (e.g. Claude "1" teal / "2" amber).
+    pub(super) account_tag: Option<(String, Color)>,
 }
 
 pub(super) fn ordered_agent_pane_ids(
@@ -72,25 +76,17 @@ pub(super) fn ordered_agent_pane_ids(
         .collect()
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn render_agent_panel(
     buffer: &mut Buffer,
     area: Rect,
     snapshot: &ClientShellSnapshot,
     config: &ClientShellConfig,
     triage: &TriageState,
+    hovered_pane: Option<&str>,
     agent_scroll: &mut usize,
     hits: &mut ShellHitMap,
 ) {
-    if !render_agent_panel_header(
-        buffer,
-        area,
-        snapshot.agent_view_label.as_deref(),
-        config,
-        hits,
-    ) {
-        return;
-    }
-
     let mut rows = agent_rows(snapshot, config, None, &ClientEndpointId::Local, triage);
     if config.agent_panel_sort == crate::config::AgentPanelSortConfig::Priority {
         rows.sort_by_key(|row| {
@@ -101,6 +97,18 @@ pub(super) fn render_agent_panel(
             )
         });
     }
+    let summary = attention_summary(rows.iter());
+    if !render_agent_panel_header(
+        buffer,
+        area,
+        snapshot.agent_view_label.as_deref(),
+        summary,
+        config,
+        hits,
+    ) {
+        return;
+    }
+
     render_triaged_agent_list(
         buffer,
         area,
@@ -114,21 +122,39 @@ pub(super) fn render_agent_panel(
         agent_scroll,
         hits,
         |row| row,
-        |buffer, rect, row, compact, hits| {
+        |buffer, rect, row, compact, slot, hits| {
             hits.agents.push((rect, row.pane_id.clone()));
+            let hovered = hovered_pane == Some(row.pane_id.as_str());
             if compact {
-                render_compact_later_row(buffer, rect, row, config);
+                render_compact_later_row(buffer, rect, row, slot, hovered, config);
             } else {
-                render_agent_row(buffer, rect, row, config);
+                render_agent_row(buffer, rect, row, slot, hovered, config);
             }
         },
     );
+}
+
+pub(super) fn attention_summary<'a>(
+    rows: impl Iterator<Item = &'a AgentRow>,
+) -> (usize, usize) {
+    use crate::api::schema::AgentStatus;
+    let mut blocked = 0usize;
+    let mut done = 0usize;
+    for row in rows {
+        if row.status == AgentStatus::Blocked {
+            blocked += 1;
+        } else if row.status == AgentStatus::Done && !row.seen {
+            done += 1;
+        }
+    }
+    (blocked, done)
 }
 
 pub(super) fn render_agent_panel_header(
     buffer: &mut Buffer,
     area: Rect,
     agent_view_label: Option<&str>,
+    attention: (usize, usize),
     config: &ClientShellConfig,
     hits: &mut ShellHitMap,
 ) -> bool {
@@ -156,6 +182,33 @@ pub(super) fn render_agent_panel_header(
             .fg(config.palette.text)
             .add_modifier(Modifier::BOLD),
     );
+    // In agent-first mode, hide the "priority" clutter and show a calm attention counter
+    // only when something actually needs you (blank when everything is calm).
+    if config.agent_first_sidebar && agent_view_label.is_none() {
+        hits.agent_sort_toggle = Rect::default();
+        let (blocked, done) = attention;
+        let badge = if blocked > 0 {
+            Some((format!("{blocked} needs me"), config.palette.red))
+        } else if done > 0 {
+            Some((format!("{done} done"), config.palette.green))
+        } else {
+            None
+        };
+        if let Some((text, color)) = badge {
+            let w = display_width(&text).min(area.width.saturating_sub(12) as usize) as u16;
+            if w > 0 && area.width > w + 2 {
+                put_text(
+                    buffer,
+                    area.right().saturating_sub(w + 2),
+                    area.y + 1,
+                    w,
+                    &text,
+                    Style::default().fg(color),
+                );
+            }
+        }
+        return true;
+    }
     let sort_label = agent_view_label.unwrap_or(match config.agent_panel_sort {
         crate::config::AgentPanelSortConfig::Spaces => "grouped",
         crate::config::AgentPanelSortConfig::Priority => "priority",
@@ -212,7 +265,7 @@ pub(super) fn render_triaged_agent_list<T>(
     agent_scroll: &mut usize,
     hits: &mut ShellHitMap,
     agent_of: impl Fn(&T) -> &AgentRow,
-    mut render_row: impl FnMut(&mut Buffer, Rect, &T, bool, &mut ShellHitMap),
+    mut render_row: impl FnMut(&mut Buffer, Rect, &T, bool, Option<usize>, &mut ShellHitMap),
 ) {
     let body = Rect::new(
         area.x,
@@ -283,6 +336,12 @@ pub(super) fn render_triaged_agent_list<T>(
         .saturating_sub(metrics.offset_from_bottom);
     let show_scrollbar = metrics.max_offset_from_bottom > 0 && body.width > 1;
     let content_width = body.width.saturating_sub(u16::from(show_scrollbar));
+    let mut row_slot: usize = 0;
+    for entry in items.iter().take(*agent_scroll) {
+        if matches!(entry, TriagedItem::Row { .. }) {
+            row_slot += 1;
+        }
+    }
     let mut y = body.y;
     for (index, entry) in items.iter().enumerate().skip(*agent_scroll) {
         let height = row_heights[index].min(body.height);
@@ -302,7 +361,9 @@ pub(super) fn render_triaged_agent_list<T>(
                 }
             }
             TriagedItem::Row { item, compact } => {
-                render_row(buffer, rect, item, *compact, hits);
+                row_slot += 1;
+                let slot = (row_slot <= 9).then_some(row_slot);
+                render_row(buffer, rect, item, *compact, slot, hits);
             }
         }
         y = y.saturating_add(height).saturating_add(gaps[index]);
@@ -576,6 +637,13 @@ pub(super) fn agent_row(
     }
 
     let age = tokens.get("age").filter(|v| !v.is_empty()).cloned();
+    let remote_glyph = (config.agent_first_sidebar && !endpoint_id.is_local()).then(|| {
+        tokens
+            .get("host")
+            .filter(|v| !v.is_empty())
+            .cloned()
+            .unwrap_or_else(|| "\u{e712}".to_owned())
+    });
     let compact_title = tokens
         .get("session_title")
         .filter(|v| !v.is_empty())
@@ -591,6 +659,14 @@ pub(super) fn agent_row(
         .get("model")
         .map(|v| v.trim().to_ascii_lowercase())
         .filter(|v| !v.is_empty());
+    let account_tag = tokens
+        .get("claude_account")
+        .map(|v| v.trim())
+        .and_then(|v| match v {
+            "1" => Some(("¹".to_owned(), Color::Rgb(110, 150, 148))),
+            "2" => Some(("²".to_owned(), Color::Rgb(212, 169, 95))),
+            _ => None,
+        });
     let default_glyph = agent
         .agent
         .as_deref()
@@ -607,11 +683,28 @@ pub(super) fn agent_row(
             glyph: glyph.clone(),
             color,
             model_name: model_name.clone(),
+            account_tag: account_tag.clone(),
         }
     });
-    let icon_label = glyph.as_ref().map(|glyph| match &model_name {
-        Some(model) => format!("{glyph} {model}"),
-        None => glyph.clone(),
+    let icon_label = glyph.as_ref().map(|glyph| {
+        let mut s = glyph.clone();
+        match (&model_name, &account_tag) {
+            (Some(model), Some((tag, _))) => {
+                s.push(' ');
+                s.push_str(model);
+                s.push_str(tag);
+            }
+            (Some(model), None) => {
+                s.push(' ');
+                s.push_str(model);
+            }
+            (None, Some((tag, _))) => {
+                s.push(' ');
+                s.push_str(tag);
+            }
+            (None, None) => {}
+        }
+        s
     });
     if let (Some(glyph), Some(label)) = (&glyph, &icon_label) {
         for token in rows.iter_mut().flatten() {
@@ -634,6 +727,7 @@ pub(super) fn agent_row(
         lane,
         manual_status: entry.status,
         age,
+        remote_glyph,
         compact_title,
         agent_icons,
         icon_label,
@@ -804,11 +898,12 @@ fn recolour_session_icons(buffer: &mut Buffer, rect: Rect, row: &AgentRow, muted
                 }
                 first.get_or_insert(x);
                 last = Some(x);
+                let mut after = x.saturating_add(2); // skip the space after the icon
                 if let Some(model) = &icon.model_name {
                     let word_color = soft_brand(icon.color);
-                    let start = x.saturating_add(2); // skip the space after the icon
+                    let mut matched = 0u16;
                     for (offset, ch) in model.chars().enumerate() {
-                        let cx = start.saturating_add(offset as u16);
+                        let cx = after.saturating_add(offset as u16);
                         if cx >= rect.right() {
                             break;
                         }
@@ -816,8 +911,22 @@ fn recolour_session_icons(buffer: &mut Buffer, rect: Rect, row: &AgentRow, muted
                             if cell.symbol().chars().next() == Some(ch) {
                                 cell.set_fg(word_color);
                                 last = Some(cx);
+                                matched = offset as u16 + 1;
                             } else {
                                 break;
+                            }
+                        }
+                    }
+                    if matched > 0 {
+                        after = after.saturating_add(matched);
+                    }
+                }
+                if let Some((tag, tag_color)) = &icon.account_tag {
+                    if after < rect.right() {
+                        if let Some(cell) = buffer.cell_mut((after, y)) {
+                            if cell.symbol() == tag {
+                                cell.set_fg(*tag_color);
+                                last = Some(after);
                             }
                         }
                     }
@@ -883,11 +992,15 @@ fn render_compact_later_row(
     buffer: &mut Buffer,
     rect: Rect,
     row: &AgentRow,
+    slot: Option<usize>,
+    hovered: bool,
     config: &ClientShellConfig,
 ) {
     let palette = &config.palette;
     let bg = if row.focused {
         palette.active_row_bg
+    } else if hovered {
+        Color::Rgb(14, 14, 16)
     } else {
         palette.sidebar_bg
     };
@@ -907,13 +1020,20 @@ fn render_compact_later_row(
     } else {
         Style::default().fg(palette.subtext0).bg(bg)
     };
-    let dot_style = match row.manual_status {
-        Some(ManualStatus::Review) => Style::default().fg(palette.text).bg(bg),
-        _ => Style::default().fg(palette.surface1).bg(bg),
+    let (marker_text, dot_style) = match (row.manual_status, slot) {
+        (Some(ManualStatus::Review), _) => (
+            "· ".to_owned(),
+            Style::default().fg(palette.text).bg(bg),
+        ),
+        (_, Some(n)) if config.agent_first_sidebar => (
+            format!("{n} "),
+            Style::default().fg(Color::Rgb(74, 74, 78)).bg(bg),
+        ),
+        _ => ("· ".to_owned(), Style::default().fg(palette.surface1).bg(bg)),
     };
     let spans = vec![
         rail,
-        Span::styled("· ", dot_style),
+        Span::styled(marker_text, dot_style),
         Span::styled(title, title_style),
     ];
     Paragraph::new(Line::from(spans))
@@ -936,14 +1056,22 @@ pub(super) fn render_agent_row(
     buffer: &mut Buffer,
     rect: Rect,
     row: &AgentRow,
+    slot: Option<usize>,
+    hovered: bool,
     config: &ClientShellConfig,
 ) {
     use crate::api::schema::AgentStatus;
     let palette = &config.palette;
-    let row_style = if row.focused {
-        Style::default().bg(palette.active_row_bg)
+    let row_bg = if row.focused {
+        Some(palette.active_row_bg)
+    } else if hovered {
+        Some(Color::Rgb(14, 14, 16))
     } else {
-        Style::default()
+        None
+    };
+    let row_style = match row_bg {
+        Some(bg) => Style::default().bg(bg),
+        None => Style::default(),
     };
     // Bold only for the two states that want you: needs you, and finished.
     let title_style = match (row.focused, row.status, row.manual_status) {
@@ -986,7 +1114,13 @@ pub(super) fn render_agent_row(
         .age
         .as_deref()
         .filter(|_| matches!(row.status, AgentStatus::Working | AgentStatus::Blocked));
-    let age_reserve = age_label.map_or(0, |a| display_width(a) + 3);
+    let right_meta = match (row.remote_glyph.as_deref(), age_label) {
+        (Some(host), Some(age)) => Some(format!("{host} {age}")),
+        (Some(host), None) => Some(host.to_owned()),
+        (None, Some(age)) => Some(age.to_owned()),
+        (None, None) => None,
+    };
+    let age_reserve = right_meta.as_deref().map_or(0, |m| display_width(m) + 3);
 
     for (index, tokens) in rows.iter().take(rect.height as usize).enumerate() {
         // Two columns of air on the left, so rows do not hug the edge.
@@ -1016,6 +1150,18 @@ pub(super) fn render_agent_row(
             Rect::new(rect.x, rect.y + index as u16, rect.width, 1),
             buffer,
         );
+        if index == 1 && config.agent_first_sidebar {
+            if let Some(n) = slot.filter(|&n| (1..=9).contains(&n)) {
+                if rect.width > 3 {
+                    let hint_style = Style::default().fg(Color::Rgb(74, 74, 78));
+                    let hint_style = match row_bg {
+                        Some(bg) => hint_style.bg(bg),
+                        None => hint_style,
+                    };
+                    put_text(buffer, rect.x + 2, rect.y + 1, 1, &n.to_string(), hint_style);
+                }
+            }
+        }
         recolour_session_icons(
             buffer,
             Rect::new(rect.x, rect.y + index as u16, rect.width, 1),
@@ -1023,22 +1169,21 @@ pub(super) fn render_agent_row(
             palette.overlay0,
         );
         if index == 0 {
-            if let Some(age) = age_label {
-                let w = display_width(age).min(rect.width as usize) as u16;
+            if let Some(meta) = right_meta.as_deref() {
+                let w = display_width(meta).min(rect.width as usize) as u16;
                 if w > 0 && rect.width > w + 2 {
-                    let age_style = Style::default().fg(palette.overlay0);
-                    let age_style = if row.focused {
-                        age_style.bg(palette.active_row_bg)
-                    } else {
-                        age_style
+                    let meta_style = Style::default().fg(palette.overlay0);
+                    let meta_style = match row_bg {
+                        Some(bg) => meta_style.bg(bg),
+                        None => meta_style,
                     };
                     put_text(
                         buffer,
                         rect.right().saturating_sub(w + 2),
                         rect.y,
                         w,
-                        age,
-                        age_style,
+                        meta,
+                        meta_style,
                     );
                 }
             }
@@ -1117,6 +1262,7 @@ mod status_tests {
                 lane: AgentLane::Now,
                 manual_status: None,
                 age: None,
+                remote_glyph: None,
                 compact_title: "Build pipeline".into(),
                 agent_icons: Vec::new(),
                 icon_label: None,
@@ -1134,7 +1280,7 @@ mod status_tests {
             for width in [28, 40, 48] {
                 let area = Rect::new(0, 0, width, 2);
                 let mut buffer = Buffer::empty(area);
-                render_agent_row(&mut buffer, area, &row, &config);
+                render_agent_row(&mut buffer, area, &row, None, false, &config);
                 let text: String = buffer.content.iter().map(|cell| cell.symbol()).collect();
                 assert!(text.contains(label));
                 let cell = &buffer[(4, 1)];
@@ -1146,5 +1292,52 @@ mod status_tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn agent_first_renders_slot_hint_remote_glyph_and_claude_account_tag() {
+        let mut config = ClientShellConfig::from_config(&Config::default());
+        config.agent_first_sidebar = true;
+        let row = AgentRow {
+            pane_id: "p1".into(),
+            triage_key: "k1".into(),
+            background: false,
+            seen: false,
+            status: AgentStatus::Working,
+            focused: false,
+            lane: AgentLane::Now,
+            manual_status: None,
+            age: Some("4m".into()),
+            remote_glyph: Some("\u{e712}".into()),
+            compact_title: "Refactor auth".into(),
+            agent_icons: vec![AgentIcon {
+                glyph: "◆".into(),
+                color: Color::Rgb(218, 119, 86),
+                model_name: Some("opus".into()),
+                account_tag: Some(("²".into(), Color::Rgb(212, 169, 95))),
+            }],
+            icon_label: Some("◆ opus²".into()),
+            rows: vec![
+                vec![crate::ui::ResolvedToken {
+                    kind: crate::ui::ResolvedTokenKind::Custom("Refactor auth".into()),
+                    style: Default::default(),
+                }],
+                vec![crate::ui::ResolvedToken {
+                    kind: crate::ui::ResolvedTokenKind::Custom("◆ opus²".into()),
+                    style: Default::default(),
+                }],
+            ],
+        };
+        let area = Rect::new(0, 0, 40, 2);
+        let mut buffer = Buffer::empty(area);
+        render_agent_row(&mut buffer, area, &row, Some(3), false, &config);
+        let line0: String = (0..40).map(|x| buffer[(x, 0)].symbol()).collect();
+        assert!(line0.contains("\u{e712} 4m"), "expected remote glyph + age in {line0:?}");
+        assert_eq!(buffer[(2, 1)].symbol(), "3");
+        // Find the superscript account tag cell and verify its amber colour.
+        let tag_x = (0..40)
+            .find(|&x| buffer[(x, 1)].symbol() == "²")
+            .expect("account tag '²' rendered");
+        assert_eq!(buffer[(tag_x, 1)].fg, Color::Rgb(212, 169, 95));
     }
 }

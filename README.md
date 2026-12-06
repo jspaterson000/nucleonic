@@ -30,8 +30,8 @@ Built on [Herdr](https://github.com/herdrdev/herdr) (Apache-2.0) — one Rust bi
 - **Merged split-pane sessions** — split tabs appear as a single calm row carrying each provider glyph and the most urgent status.
 - **Sharp interactive setup screen (`nucleonic setup`)** — pure-black terminal wizard with a live sidebar preview, automatic detection of installed agent CLIs, backup-before-write config generation, and a ready-to-run `~/.local/bin/nucleonic` launcher.
 - **Calm, readable model badges** — crisp built-in Unicode provider glyphs (`◆` Claude, `◇` Codex, `✦` Antigravity / Gemini, `◈` OpenCode, `▸` Cursor) paired with spaced, subtly tinted model names (`◆ opus`, `◇ gpt-5.4`). Optional `NUCLEONIC_CUSTOM_ICONS=1` opt-in for custom icon fonts.
-- **Versatile, provider-agnostic usage panel** — renders any number of accounts and providers (including custom icons, tags, and `#rrggbb` brand colours) from any command returning a simple JSON snapshot. Ships with `contrib/nucleonic-usage` using only documented local sources (Codex `app-server`, Claude Code `statusLine` hook, and `~/.cache/nucleonic/usage.d/*.json` drop-ins).
-- **Focused right-click & keyboard workflow** — right-click any local or remote session to **Rename**, **Re-title**, **Mark handled**, move across **Now / Next / Later**, or **Close session**. Reliable `Option+Up` / `Option+Down` stepping across lanes and SSH machines.
+- **Versatile, provider-agnostic usage panel & fullscreen telemetry** — renders any number of accounts and providers (including custom icons, tags, `#rrggbb` brand colours, 7-day pacing ticks, and live hover pacing readouts) from any command returning a simple JSON snapshot. Click the usage panel or press `Cmd+U` / `Alt+U` to open the calm, fullscreen Braille telemetry dashboard (`contrib/nucleonic-telemetry`) with token velocity curves, 7-day forecasts, activity heatmap, and ranked model usage.
+- **Omarchy-inspired machines & keyboard triage** — hairline-framed machines section with OS glyphs, active focus rail, and right-aligned status; right-click any local or remote session to **Rename**, **Re-title**, **Mark handled**, move across **Now / Next / Later**, or **Close session**. Instant `Cmd+K` fuzzy navigator, `Cmd+J` next-needs-me / bounce-back, `Cmd+\` zen sidebar toggle, and `Option+Up` / `Option+Down` cross-machine cycling.
 
 All core [Herdr](https://herdr.dev) runtime capabilities remain available: detach without stopping work, local + remote SSH machines in one window, socket API & agent skill, plugins, and tmux-style prefix keys.
 
@@ -44,7 +44,7 @@ All core [Herdr](https://herdr.dev) runtime capabilities remain available: detac
 Requires Rust (`cargo`) and **Zig 0.16+** (for the vendored `libghostty-vt` terminal parser).
 
 ```bash
-git clone -b agent-first-sidebar https://github.com/jspaterson000/herdr nucleonic
+git clone https://github.com/jspaterson000/nucleonic
 cd nucleonic
 ./contrib/install.sh
 ```

@@ -237,7 +237,14 @@ pub(crate) fn render_sidebar(
         state.sidebar_section_split,
         config.agent_first_sidebar,
     );
-    let detail_area = super::usage::render(buffer, detail_area, state.usage, palette);
+    let detail_area = super::usage::render(
+        buffer,
+        detail_area,
+        state.usage,
+        state.hovered_usage_row,
+        Some(hits),
+        palette,
+    );
     hits.sidebar_section_divider = crate::ui::sidebar_section_divider_rect(
         area,
         state.sidebar_section_split,
@@ -464,6 +471,7 @@ pub(crate) fn render_sidebar(
         snapshot,
         config,
         state.triage,
+        state.hovered_agent.map(|(_, p)| p.as_str()),
         state.agent_scroll,
         hits,
     );

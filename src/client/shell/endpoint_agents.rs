@@ -53,19 +53,22 @@ pub(super) fn render_expanded(
     active_endpoint_id: &ClientEndpointId,
     config: &ClientShellConfig,
     triage: &TriageState,
+    hovered_agent: Option<&(ClientEndpointId, String)>,
     agent_scroll: &mut usize,
     hits: &mut ShellHitMap,
 ) {
+    let rows = agent_rows(endpoints, active_endpoint_id, config, triage);
+    let summary = super::agent_sidebar::attention_summary(rows.iter().map(|r| &r.agent));
     if !super::agent_sidebar::render_agent_panel_header(
         buffer,
         area,
         agent_view_label,
+        summary,
         config,
         hits,
     ) {
         return;
     }
-    let rows = agent_rows(endpoints, active_endpoint_id, config, triage);
     super::agent_sidebar::render_triaged_agent_list(
         buffer,
         area,
@@ -76,12 +79,21 @@ pub(super) fn render_expanded(
         agent_scroll,
         hits,
         |row| &row.agent,
-        |buffer, rect, row, compact, hits| {
+        |buffer, rect, row, compact, slot, hits| {
+            let hovered = hovered_agent
+                .is_some_and(|(ep, pane)| ep == &row.endpoint_id && pane == &row.agent.pane_id);
             if compact {
                 // Use compact later row rendering via agent_sidebar
-                render_compact_endpoint_row(buffer, rect, row, config);
+                render_compact_endpoint_row(buffer, rect, row, slot, hovered, config);
             } else {
-                super::agent_sidebar::render_agent_row(buffer, rect, &row.agent, config);
+                super::agent_sidebar::render_agent_row(
+                    buffer,
+                    rect,
+                    &row.agent,
+                    slot,
+                    hovered,
+                    config,
+                );
             }
             if row.stale {
                 buffer.set_style(
@@ -101,11 +113,15 @@ fn render_compact_endpoint_row(
     buffer: &mut Buffer,
     rect: Rect,
     row: &EndpointAgentRow,
+    slot: Option<usize>,
+    hovered: bool,
     config: &ClientShellConfig,
 ) {
     let palette = &config.palette;
     let bg = if row.agent.focused {
         palette.active_row_bg
+    } else if hovered {
+        ratatui::style::Color::Rgb(14, 14, 16)
     } else {
         palette.sidebar_bg
     };
@@ -120,16 +136,19 @@ fn render_compact_endpoint_row(
             Style::default().fg(palette.accent).bg(bg),
         );
     }
-    let dot_color = match row.agent.manual_status {
-        Some(super::triage::ManualStatus::Review) => palette.text,
-        _ => palette.surface1,
+    let (marker, dot_color) = match (row.agent.manual_status, slot) {
+        (Some(super::triage::ManualStatus::Review), _) => ("·".to_owned(), palette.text),
+        (_, Some(n)) if config.agent_first_sidebar => {
+            (n.to_string(), ratatui::style::Color::Rgb(74, 74, 78))
+        }
+        _ => ("·".to_owned(), palette.surface1),
     };
     put_text(
         buffer,
         rect.x + 3,
         rect.y,
         1,
-        "·",
+        &marker,
         Style::default().fg(dot_color).bg(bg),
     );
     let icon_w = super::agent_sidebar::session_icons_width(&row.agent.agent_icons).max(1) as u16;
