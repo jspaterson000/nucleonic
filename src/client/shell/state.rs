@@ -13,6 +13,7 @@ pub(crate) enum ClientShellKeybindingSource {
 }
 
 pub(crate) struct ClientShellConfig {
+    pub(super) agent_first_sidebar: bool,
     pub(super) sidebar_width: u16,
     pub(super) sidebar_min_width: u16,
     pub(super) sidebar_max_width: u16,
@@ -100,6 +101,7 @@ pub(super) struct ShellHitMap {
     pub(super) agent_scroll_metrics: Option<crate::pane::ScrollMetrics>,
     pub(super) agent_max_scroll: usize,
     pub(super) agent_sort_toggle: Rect,
+    pub(super) later_toggle: Rect,
     pub(super) sidebar_divider: Rect,
     pub(super) sidebar_section_divider: Rect,
     pub(super) sidebar_toggle: Rect,
@@ -315,6 +317,13 @@ pub(super) enum ClientRenameTarget {
     Pane {
         pane_id: String,
     },
+    Session {
+        endpoint_id: ClientEndpointId,
+        pane_id: String,
+        triage_key: String,
+        fallback_key: String,
+        session_key: Option<String>,
+    },
 }
 
 #[derive(Debug)]
@@ -525,6 +534,13 @@ pub(super) enum ClientContextMenuAction {
     Zoom,
     ToggleRightClickPassthrough,
     ClosePane,
+    AgentRetitle,
+    AgentMarkHandled,
+    AgentRemoveWorktree,
+    AgentMoveNow,
+    AgentMoveNext,
+    AgentMoveLater,
+    AgentClose,
 }
 
 #[derive(Debug)]
@@ -547,6 +563,19 @@ pub(super) enum ClientContextMenuTarget {
         source_pane_id: Option<String>,
         has_manual_label: bool,
         right_click_passthrough: bool,
+    },
+    Agent {
+        endpoint_id: ClientEndpointId,
+        pane_id: String,
+        workspace_id: String,
+        triage_key: String,
+        fallback_key: String,
+        session_key: Option<String>,
+        lane: super::triage::AgentLane,
+        is_done: bool,
+        state_change_seq: u64,
+        /// (worktree, branch) whose PR has landed: offered for removal.
+        retire: Option<(String, String)>,
     },
 }
 
@@ -572,6 +601,7 @@ pub(super) struct ClientTabCloseConfirmation {
 
 #[derive(Debug)]
 pub(super) struct ClientConfirmCloseOverlay {
+    pub(super) endpoint_id: ClientEndpointId,
     pub(super) workspace_id: String,
     pub(super) close_group: bool,
     pub(super) tab_target: Option<ClientTabCloseConfirmation>,
@@ -722,12 +752,10 @@ pub(crate) enum ClientShellNotificationEffect {
     System {
         title: String,
         body: Option<String>,
-        #[cfg(windows)]
         target: Option<ClientSystemNotificationTarget>,
     },
 }
 
-#[cfg(windows)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ClientSystemNotificationTarget {
     pub(crate) endpoint_id: ClientEndpointId,
@@ -857,6 +885,8 @@ pub(super) struct ClientCopyModeState {
 }
 
 pub(crate) struct ClientShellState {
+    pub(super) usage: super::usage::Usage,
+    pub(super) triage: super::triage::TriageState,
     pub(super) machine_diagnostics: super::machine_diagnostics::MachineDiagnostics,
     pub(super) config: ClientShellConfig,
     pub(super) snapshot: Option<Box<ClientShellSnapshot>>,
@@ -885,6 +915,9 @@ pub(crate) struct ClientShellState {
     pub(super) workspace_scroll: usize,
     pub(super) agent_scroll: usize,
     pub(super) pending_agent_reveal: Option<(ClientEndpointId, String)>,
+    /// Last session targeted by Option+Up/Down while awaiting server focus confirmation,
+    /// so rapid or cross-machine stepping never stalls or double-hits the same row.
+    pub(super) pending_agent_focus: Option<(ClientEndpointId, String, std::time::Instant)>,
     pub(super) tab_scroll: usize,
     pub(super) mobile_switcher_scroll: usize,
     pub(super) reveal_focused_workspace: bool,
@@ -938,6 +971,9 @@ pub(crate) struct ClientShellState {
     pub(super) copy_feedback_deadline: Option<std::time::Instant>,
     pub(super) host_mouse_pixels: Option<crate::input::mouse::HostPixels>,
     pub(super) input_leases: ClientInputLeases,
+    pub(super) pending_session_launch: Option<super::session_launcher::PendingSessionLaunch>,
+    /// Workspaces already followed after the new-session picker (endpoint, workspace).
+    pub(super) followed_session_launches: HashSet<(ClientEndpointId, String)>,
     pub(super) popup_pending: bool,
     pub(super) popup_pending_deadline: Option<std::time::Instant>,
     pub(super) next_request_id: u64,
@@ -1015,7 +1051,11 @@ impl ClientShellState {
             .sidebar_section_split
             .filter(|split| split.is_finite())
             .map(|split| split.clamp(0.1, 0.9))
-            .unwrap_or(0.5);
+            .unwrap_or(if config.agent_first_sidebar {
+                0.25
+            } else {
+                0.5
+            });
         if let Some(sort) = preferences.agent_panel_sort {
             config.agent_panel_sort = sort;
         }
@@ -1030,6 +1070,8 @@ impl ClientShellState {
                 .extend(saved.collapsed_groups);
         }
         Self {
+            usage: super::usage::Usage::from_env(),
+            triage: super::triage::TriageState::load(),
             machine_diagnostics: Default::default(),
             config,
             snapshot: None,
@@ -1059,6 +1101,7 @@ impl ClientShellState {
             workspace_scroll: 0,
             agent_scroll: 0,
             pending_agent_reveal: None,
+            pending_agent_focus: None,
             tab_scroll: 0,
             mobile_switcher_scroll: 0,
             reveal_focused_workspace: true,
@@ -1106,6 +1149,8 @@ impl ClientShellState {
             copy_feedback_deadline: None,
             host_mouse_pixels: None,
             input_leases: ClientInputLeases::default(),
+            pending_session_launch: None,
+            followed_session_launches: HashSet::new(),
             popup_pending: false,
             popup_pending_deadline: None,
             next_request_id: 1,

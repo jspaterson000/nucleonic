@@ -52,7 +52,7 @@ fn show_untargeted_system_notification(title: &str, body: Option<&str>) -> io::R
 pub(super) fn handle_shell_notification_effects(
     effects: Vec<shell::ClientShellNotificationEffect>,
     sound_config: &crate::config::SoundConfig,
-    #[cfg(windows)] event_tx: &tokio::sync::mpsc::Sender<super::events::ClientLoopEvent>,
+    event_tx: &tokio::sync::mpsc::Sender<super::events::ClientLoopEvent>,
 ) {
     for effect in effects {
         match effect {
@@ -71,19 +71,40 @@ pub(super) fn handle_shell_notification_effects(
             shell::ClientShellNotificationEffect::System {
                 title,
                 body,
-                #[cfg(windows)]
                 target,
             } => {
-                #[cfg(windows)]
                 let result = show_system_notification(&title, body.as_deref(), target, event_tx);
-                #[cfg(not(windows))]
-                let result = crate::platform::show_desktop_notification(&title, body.as_deref());
                 if let Err(err) = result {
                     warn!(err = %err, "failed to emit system notification");
                 }
             }
         }
     }
+}
+
+// Upstream only makes notifications clickable on Windows. On macOS and Linux a
+// click now jumps to the agent too, through the same NotificationActivated event.
+#[cfg(not(windows))]
+fn show_system_notification(
+    title: &str,
+    body: Option<&str>,
+    target: Option<shell::ClientSystemNotificationTarget>,
+    event_tx: &tokio::sync::mpsc::Sender<super::events::ClientLoopEvent>,
+) -> io::Result<bool> {
+    let Some(target) = target else {
+        return show_untargeted_system_notification(title, body);
+    };
+    let event_tx = event_tx.clone();
+    crate::platform::show_actionable_desktop_notification(
+        title,
+        body,
+        Box::new(move || {
+            // Runs on the notifier's helper thread, never on the client loop.
+            let _ = event_tx.blocking_send(super::events::ClientLoopEvent::NotificationActivated(
+                target,
+            ));
+        }),
+    )
 }
 
 #[cfg(windows)]

@@ -113,6 +113,10 @@ impl ClientShellConfig {
     pub(crate) fn from_config(config: &Config) -> Self {
         let theme_runtime = crate::app::client_theme_runtime_from_config(config);
         Self {
+            // A local client preference, deliberately outside server config and wire codecs.
+            // Tests set this explicitly, so a Herdr pane's environment cannot leak in.
+            agent_first_sidebar: !cfg!(test)
+                && std::env::var("HERDR_AGENT_FIRST_SIDEBAR").as_deref() == Ok("1"),
             sidebar_width: config.ui.sidebar_width,
             sidebar_min_width: config.ui.sidebar_min_width,
             sidebar_max_width: config.ui.sidebar_max_width,

@@ -249,6 +249,9 @@ impl ClientShellState {
                     selection,
                 };
                 if action == crate::protocol::ClientShellCommandAction::Popup {
+                    if self.config.agent_first_sidebar && command.command.contains("herdr-launch") {
+                        self.arm_session_launch();
+                    }
                     self.popup_pending = true;
                     self.popup_pending_deadline = None;
                     if !self.push_endpoint_method_with_kind(
@@ -308,6 +311,58 @@ impl ClientShellState {
         outcome: &mut ClientShellInput,
     ) {
         self.push_endpoint_method_with_kind(method, PendingEndpointKind::Generic, outcome);
+    }
+
+    /// Dispatch a background-safe method (metadata or close) to any online
+    /// endpoint, active or not. Falls back to `push_endpoint_method` when
+    /// targeting the active endpoint.
+    pub(super) fn push_method_for_endpoint(
+        &mut self,
+        endpoint_id: &ClientEndpointId,
+        method: crate::api::schema::Method,
+        outcome: &mut ClientShellInput,
+    ) -> bool {
+        if endpoint_id == &self.active_endpoint_id {
+            return self.push_endpoint_method_with_kind(
+                method,
+                PendingEndpointKind::Generic,
+                outcome,
+            );
+        }
+        if !self.endpoint_is_online(endpoint_id) {
+            return false;
+        }
+        let Some(boot_id) = self
+            .endpoints
+            .iter()
+            .find(|endpoint| &endpoint.endpoint_id == endpoint_id)
+            .and_then(|endpoint| endpoint.snapshot.as_deref())
+            .map(|snapshot| snapshot.boot_id.clone())
+        else {
+            return false;
+        };
+        let method_name = crate::api::api_method_name(&method).to_owned();
+        let request_id = self.next_request_id;
+        self.next_request_id = self.next_request_id.saturating_add(1);
+        let request_id = format!("client-shell:{request_id}");
+        self.pending_requests.insert(
+            request_id.clone(),
+            PendingEndpointRequest {
+                boot_id: boot_id.clone(),
+                method_name,
+                confirmation_workspace_id: None,
+                kind: PendingEndpointKind::Generic,
+            },
+        );
+        outcome.actions.push(ClientShellAction::Endpoint {
+            endpoint_id: endpoint_id.clone(),
+            boot_id,
+            request: Box::new(crate::api::schema::Request {
+                id: request_id,
+                method,
+            }),
+        });
+        true
     }
 
     pub(super) fn push_endpoint_notice(
@@ -449,7 +504,6 @@ impl ClientShellState {
         &mut self,
         target: ClientEndpointFocusTarget,
     ) -> Vec<ClientShellAction> {
-        #[cfg(windows)]
         if !self.notification_target_is_current(&self.active_endpoint_id, &target) {
             return Vec::new();
         }
@@ -465,7 +519,6 @@ impl ClientShellState {
             ClientEndpointFocusTarget::Pane(pane_id) => {
                 crate::api::schema::Method::PaneFocus(crate::api::schema::PaneTarget { pane_id })
             }
-            #[cfg(windows)]
             ClientEndpointFocusTarget::Notification { pane_id, .. } => {
                 crate::api::schema::Method::PaneFocus(crate::api::schema::PaneTarget { pane_id })
             }

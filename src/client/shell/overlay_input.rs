@@ -981,6 +981,28 @@ impl ClientShellState {
                     label: trimmed.to_owned(),
                 })
             }),
+            ClientRenameTarget::Session {
+                endpoint_id,
+                pane_id,
+                triage_key,
+                fallback_key,
+                session_key,
+            } => {
+                let base = self
+                    .find_endpoint_agent(&endpoint_id, &pane_id)
+                    .map(|agent| self.triage.resolve(&endpoint_id, agent))
+                    .unwrap_or_default();
+                let entry =
+                    self.triage
+                        .set_name(triage_key, fallback_key, base, Some(trimmed.to_owned()));
+                self.sync_triage_metadata(&endpoint_id, &pane_id, &entry, outcome);
+                if endpoint_id == ClientEndpointId::Local {
+                    if let Some(session_key) = session_key {
+                        Self::sync_herdr_name_local(session_key, entry.name.clone());
+                    }
+                }
+                None
+            }
             ClientRenameTarget::Pane { pane_id } => Some(crate::api::schema::Method::PaneRename(
                 crate::api::schema::PaneRenameParams {
                     pane_id,
@@ -1000,25 +1022,50 @@ impl ClientShellState {
         close_group: Option<bool>,
         outcome: &mut ClientShellInput,
     ) {
+        let endpoint_id = self.active_endpoint_id.clone();
+        self.request_workspace_close_on_endpoint(endpoint_id, workspace_id, close_group, outcome);
+    }
+
+    pub(super) fn request_workspace_close_on_endpoint(
+        &mut self,
+        endpoint_id: ClientEndpointId,
+        workspace_id: String,
+        close_group: Option<bool>,
+        outcome: &mut ClientShellInput,
+    ) {
         if self.config.confirm_close {
-            self.open_close_confirmation(workspace_id, None, close_group);
+            self.open_close_confirmation_on_endpoint(endpoint_id, workspace_id, None, close_group);
             return;
         }
         let close_group = close_group.unwrap_or_else(|| {
-            self.snapshot.as_deref().is_some_and(|snapshot| {
-                snapshot.workspaces.iter().any(|workspace| {
-                    workspace.workspace_id == workspace_id
-                        && super::sidebar::workspace_close_is_group(snapshot, workspace)
+            self.endpoint_snapshot(&endpoint_id)
+                .is_some_and(|snapshot| {
+                    snapshot.workspaces.iter().any(|workspace| {
+                        workspace.workspace_id == workspace_id
+                            && super::sidebar::workspace_close_is_group(snapshot, workspace)
+                    })
                 })
-            })
         });
-        self.push_endpoint_method(
+        self.push_method_for_endpoint(
+            &endpoint_id,
             crate::api::schema::Method::WorkspaceClose(crate::api::schema::WorkspaceCloseParams {
                 workspace_id,
                 close_group,
             }),
             outcome,
         );
+    }
+
+    fn endpoint_snapshot(&self, endpoint_id: &ClientEndpointId) -> Option<&ClientShellSnapshot> {
+        self.endpoints
+            .iter()
+            .find(|endpoint| &endpoint.endpoint_id == endpoint_id)
+            .and_then(|endpoint| endpoint.snapshot.as_deref())
+            .or_else(|| {
+                (endpoint_id == &self.active_endpoint_id)
+                    .then(|| self.snapshot.as_deref())
+                    .flatten()
+            })
     }
 
     pub(super) fn request_pane_close(&mut self, pane_id: String, outcome: &mut ClientShellInput) {
@@ -1082,6 +1129,7 @@ impl ClientShellState {
             return;
         };
         outcome.repaint = true;
+        let endpoint_id = confirm.endpoint_id;
         let method = if let Some(target) = confirm.tab_target {
             if target.workspace.endpoint_id != self.active_endpoint_id
                 || !self.navigation_target_valid(&target.workspace)
@@ -1119,7 +1167,7 @@ impl ClientShellState {
                 close_group: confirm.close_group,
             })
         };
-        self.push_endpoint_method(method, outcome);
+        self.push_method_for_endpoint(&endpoint_id, method, outcome);
     }
 
     pub(super) fn open_confirm_close_overlay(&mut self, workspace_id: String) {
@@ -1132,7 +1180,18 @@ impl ClientShellState {
         tab_id: Option<String>,
         close_group: Option<bool>,
     ) -> bool {
-        let Some(snapshot) = self.snapshot.as_deref() else {
+        let endpoint_id = self.active_endpoint_id.clone();
+        self.open_close_confirmation_on_endpoint(endpoint_id, workspace_id, tab_id, close_group)
+    }
+
+    fn open_close_confirmation_on_endpoint(
+        &mut self,
+        endpoint_id: ClientEndpointId,
+        workspace_id: String,
+        tab_id: Option<String>,
+        close_group: Option<bool>,
+    ) -> bool {
+        let Some(snapshot) = self.endpoint_snapshot(&endpoint_id) else {
             return false;
         };
         let Some(workspace) = snapshot
@@ -1170,19 +1229,7 @@ impl ClientShellState {
         if tab_id.is_some() && closes_group {
             return false;
         }
-        let tab_target = if let Some(tab_id) = tab_id {
-            let Some(workspace) = self.navigation_target(&self.active_endpoint_id, &workspace_id)
-            else {
-                return false;
-            };
-            Some(ClientTabCloseConfirmation {
-                tab_id,
-                workspace,
-                pane_id: None,
-            })
-        } else {
-            None
-        };
+        let workspace_label = workspace.label.clone();
         let pane_count = group
             .iter()
             .map(|member| {
@@ -1193,18 +1240,42 @@ impl ClientShellState {
                     .count()
             })
             .sum::<usize>();
+        let group_len = group.len();
+        let tab_target = if let Some(tab_id) = tab_id {
+            let Some(workspace) = self.navigation_target(&endpoint_id, &workspace_id) else {
+                return false;
+            };
+            Some(ClientTabCloseConfirmation {
+                tab_id,
+                workspace,
+                pane_id: None,
+            })
+        } else {
+            None
+        };
         let panes = if pane_count == 1 {
             "1 pane".to_owned()
         } else {
             format!("{pane_count} panes")
         };
         let scope = if closes_group {
-            format!("{} workspaces, {panes}", group.len())
+            format!("{group_len} workspaces, {panes}")
         } else {
             panes
         };
+        let machine_suffix = (endpoint_id != self.active_endpoint_id)
+            .then(|| {
+                self.endpoints
+                    .iter()
+                    .find(|ep| ep.endpoint_id == endpoint_id)
+                    .map(super::endpoint_sidebar::machine_name)
+            })
+            .flatten()
+            .map(|name| format!(" ({name})"))
+            .unwrap_or_default();
         self.overlay = Some(ClientShellOverlay::ConfirmClose(
             ClientConfirmCloseOverlay {
+                endpoint_id,
                 workspace_id,
                 close_group: closes_group,
                 tab_target,
@@ -1213,7 +1284,7 @@ impl ClientShellState {
                 } else {
                     "Close workspace?".to_owned()
                 },
-                detail: format!("{} — {scope}", workspace.label),
+                detail: format!("{workspace_label}{machine_suffix} — {scope}"),
             },
         ));
         true

@@ -93,6 +93,12 @@ pub(super) fn render_mode_bar(
                     (" send prefix  ".to_owned(), base),
                     (prefix_rhs(&keybinds.keybinds.workspace_picker), key),
                     (" workspace nav  ".to_owned(), base),
+                    ("a".to_owned(), key),
+                    (" handled  ".to_owned(), base),
+                    ("t".to_owned(), key),
+                    (" triage  ".to_owned(), base),
+                    ("l".to_owned(), key),
+                    (" later  ".to_owned(), base),
                     (prefix_rhs(&keybinds.keybinds.help), key),
                     (" keybinds".to_owned(), base),
                 ]);
@@ -230,6 +236,8 @@ pub(super) fn render_mode_bar(
 }
 
 pub(super) struct ShellRenderState<'a> {
+    pub(super) usage: &'a super::usage::Usage,
+    pub(super) triage: &'a super::triage::TriageState,
     pub(super) machine_diagnostics: &'a super::machine_diagnostics::MachineDiagnostics,
     pub(super) endpoints: &'a [ClientShellEndpoint],
     pub(super) active_endpoint_id: &'a ClientEndpointId,
@@ -327,6 +335,7 @@ pub(super) fn render_shell(
         hits.workspace_scrollbar = Rect::default();
         hits.agent_scrollbar = Rect::default();
         hits.agent_sort_toggle = Rect::default();
+        hits.later_toggle = Rect::default();
         hits.new_workspace = Rect::default();
         hits.machines.clear();
         hits.workspaces.clear();

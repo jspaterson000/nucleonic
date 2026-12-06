@@ -27,6 +27,25 @@ pub(crate) struct AgentPanelEntry {
     pub tokens: std::collections::HashMap<String, String>,
 }
 
+/// Plain machine names (e.g. "Mac", "Workstation"): easier to read than OS glyphs.
+pub(crate) fn machine_display_label(label: &str) -> String {
+    match label.to_ascii_lowercase().as_str() {
+        "mac" | "macos" => "Mac".to_owned(),
+        _ => {
+            let mut chars = label.chars();
+            match chars.next() {
+                Some(first)
+                    if first.is_ascii_lowercase()
+                        && label.chars().all(|c| !c.is_ascii_uppercase()) =>
+                {
+                    format!("{}{}", first.to_ascii_uppercase(), chars.as_str())
+                }
+                _ => label.to_owned(),
+            }
+        }
+    }
+}
+
 fn sidebar_section_heights(total_height: u16, split_ratio: f32) -> (u16, u16) {
     if total_height == 0 {
         return (0, 0);
@@ -47,32 +66,62 @@ fn sidebar_section_heights(total_height: u16, split_ratio: f32) -> (u16, u16) {
     )
 }
 
-pub(crate) fn expanded_sidebar_sections(area: Rect, split_ratio: f32) -> (Rect, Rect) {
+pub(crate) const AGENT_FIRST_MACHINES_HEIGHT: u16 = 6;
+
+pub(crate) fn expanded_sidebar_sections(
+    area: Rect,
+    split_ratio: f32,
+    agents_first: bool,
+) -> (Rect, Rect) {
     let content = Rect::new(area.x, area.y, area.width.saturating_sub(1), area.height);
     if content.is_empty() {
         return (Rect::default(), Rect::default());
     }
 
-    let (workspace_height, detail_height) = sidebar_section_heights(content.height, split_ratio);
+    // The primary (agent) section stays above the machine/workspace section.
+    // Keep returning (workspaces, agents) so existing input/hit maps retain their roles.
+    let (workspace_height, agent_height) = sidebar_section_heights(content.height, split_ratio);
+    if !agents_first {
+        return (
+            Rect::new(content.x, content.y, content.width, workspace_height),
+            Rect::new(
+                content.x,
+                content.y + workspace_height,
+                content.width,
+                agent_height,
+            ),
+        );
+    }
+    // The machines box is one line per machine, so give it just what it needs
+    // (rule, header, machines, gap, footer) instead of a draggable share.
+    let workspace_height = workspace_height.min(AGENT_FIRST_MACHINES_HEIGHT);
+    let agent_height = content.height.saturating_sub(workspace_height);
     (
-        Rect::new(content.x, content.y, content.width, workspace_height),
         Rect::new(
             content.x,
-            content.y + workspace_height,
+            content.y + agent_height,
             content.width,
-            detail_height,
+            workspace_height,
         ),
+        Rect::new(content.x, content.y, content.width, agent_height),
     )
 }
 
-pub(crate) fn sidebar_section_divider_rect(area: Rect, split_ratio: f32) -> Rect {
-    let content = Rect::new(area.x, area.y, area.width.saturating_sub(1), area.height);
-    if content.width == 0 || content.height < 6 {
+pub(crate) fn sidebar_section_divider_rect(
+    area: Rect,
+    split_ratio: f32,
+    agents_first: bool,
+) -> Rect {
+    let (workspaces, agents) = expanded_sidebar_sections(area, split_ratio, agents_first);
+    if workspaces.width == 0 || area.height < 6 || agents_first {
         return Rect::default();
     }
-
-    let (workspace_height, _) = sidebar_section_heights(content.height, split_ratio);
-    Rect::new(content.x, content.y + workspace_height, content.width, 1)
+    Rect::new(
+        workspaces.x,
+        if agents_first { workspaces.y } else { agents.y },
+        workspaces.width,
+        1,
+    )
 }
 
 pub(crate) fn agent_panel_entries_from(

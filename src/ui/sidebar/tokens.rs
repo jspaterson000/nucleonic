@@ -82,9 +82,9 @@ pub(crate) fn agent_rows(
                         AgentSidebarToken::StateText => {
                             Some(ResolvedTokenKind::StateText(state_text.to_string()))
                         }
-                        AgentSidebarToken::Machine => context
-                            .machine
-                            .map(|value| ResolvedTokenKind::Machine(value.to_string())),
+                        AgentSidebarToken::Machine => context.machine.map(|value| {
+                            ResolvedTokenKind::Machine(super::machine_display_label(value))
+                        }),
                         AgentSidebarToken::Workspace => {
                             Some(ResolvedTokenKind::Workspace(context.workspace.to_string()))
                         }
@@ -106,7 +106,13 @@ pub(crate) fn agent_rows(
                         AgentSidebarToken::Custom(name) => context
                             .tokens
                             .get(name)
-                            .cloned()
+                            .map(|value| {
+                                if name == "host" {
+                                    super::machine_display_label(value)
+                                } else {
+                                    value.clone()
+                                }
+                            })
                             .map(ResolvedTokenKind::Custom),
                         AgentSidebarToken::Styled { .. } => None,
                     }?;

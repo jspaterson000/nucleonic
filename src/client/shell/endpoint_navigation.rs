@@ -56,6 +56,27 @@ impl ClientShellState {
             return false;
         };
         let endpoint_id = hit.endpoint_id.clone();
+        if self.config.agent_first_sidebar {
+            // One line per machine, nothing to collapse: a click just goes there.
+            if endpoint_id == self.active_endpoint_id {
+                if endpoint_id.is_local() {
+                    // Also cancels a pending switch to another machine.
+                    self.activate_endpoint(endpoint_id, outcome);
+                }
+            } else {
+                if endpoint_id.is_local() || self.endpoint_is_online(&endpoint_id) {
+                    outcome.actions.push(ClientShellAction::ActivateEndpoint {
+                        endpoint_id,
+                        target: None,
+                    });
+                } else {
+                    let label = self.endpoint_label(&endpoint_id).to_owned();
+                    self.receive_endpoint_unavailable(format!("{label} is not ready"));
+                }
+            }
+            outcome.repaint = true;
+            return true;
+        }
         let collapse_toggle = super::contains(hit.collapse_toggle, point);
         if collapse_toggle || endpoint_id == self.active_endpoint_id {
             if !self.collapsed_endpoints.remove(&endpoint_id) {
@@ -92,12 +113,49 @@ impl ClientShellState {
         else {
             return false;
         };
+        let pane_id = self.session_click_target(&endpoint_id, pane_id);
         self.focus_or_activate(
             endpoint_id,
             ClientEndpointFocusTarget::Pane(pane_id),
             outcome,
         );
         true
+    }
+
+    #[cfg(test)]
+    pub(super) fn session_click_target_for_test(
+        &self,
+        endpoint_id: &ClientEndpointId,
+        lead: String,
+    ) -> String {
+        self.session_click_target(endpoint_id, lead)
+    }
+
+    /// The pane to focus when you click a split session's row: a pane that needs
+    /// you or has just finished, else the pane you were in, else the lead.
+    fn session_click_target(&self, endpoint_id: &ClientEndpointId, lead: String) -> String {
+        use crate::api::schema::AgentStatus;
+        let Some(snapshot) = self
+            .endpoints
+            .iter()
+            .find(|endpoint| &endpoint.endpoint_id == endpoint_id)
+            .and_then(|endpoint| endpoint.snapshot.as_deref())
+        else {
+            return lead;
+        };
+        let members =
+            super::tab_sessions::members(snapshot, &lead, self.config.agent_first_sidebar);
+        if members.len() < 2 {
+            return lead;
+        }
+        members
+            .iter()
+            .map(|agent| (agent, self.triage.row_state(endpoint_id, agent)))
+            .filter(|(_, state)| matches!(state.status, AgentStatus::Blocked | AgentStatus::Done))
+            .min_by_key(|(_, state)| state.group())
+            .map(|(agent, _)| agent)
+            .or_else(|| members.iter().find(|agent| agent.focused))
+            .map_or(lead, |agent| agent.pane_id.clone())
     }
 
     pub(super) fn handle_endpoint_navigation(
@@ -167,10 +225,12 @@ impl ClientShellState {
             action,
             KeybindAction::PreviousAgent | KeybindAction::NextAgent | KeybindAction::FocusAgent(_)
         ) {
-            let agents = super::aggregate_navigation::online_agent_targets(
+            let agents = super::aggregate_navigation::online_agent_targets_triaged(
                 &self.endpoints,
                 &self.active_endpoint_id,
                 self.config.agent_panel_sort,
+                &self.triage,
+                self.config.agent_first_sidebar,
             );
             if agents.is_empty() {
                 return true;
@@ -183,13 +243,32 @@ impl ClientShellState {
                     index
                 }
                 KeybindAction::PreviousAgent | KeybindAction::NextAgent => {
-                    let focused = self
-                        .snapshot
-                        .as_deref()
-                        .and_then(|snapshot| snapshot.focused_pane_id.as_deref());
-                    let current = agents.iter().position(|target| {
-                        target.endpoint_id == self.active_endpoint_id
-                            && Some(target.pane_id.as_str()) == focused
+                    // Anchor from a recent pending step if still in flight (rapid
+                    // Option+Up/Down or cross-machine switch), else the focused row.
+                    let pending_current = self
+                        .pending_agent_focus
+                        .as_ref()
+                        .filter(|(_, _, at)| at.elapsed() < std::time::Duration::from_millis(1500))
+                        .and_then(|(ep, pane, _)| {
+                            agents.iter().position(|target| {
+                                &target.endpoint_id == ep && target.pane_id == *pane
+                            })
+                        });
+                    let current = pending_current.or_else(|| {
+                        // In a split tab the list shows the lead's row.
+                        let focused = self.snapshot.as_deref().and_then(|snapshot| {
+                            snapshot.focused_pane_id.as_deref().map(|pane| {
+                                super::tab_sessions::lead_pane_id(
+                                    snapshot,
+                                    pane,
+                                    self.config.agent_first_sidebar,
+                                )
+                            })
+                        });
+                        agents.iter().position(|target| {
+                            target.endpoint_id == self.active_endpoint_id
+                                && Some(target.pane_id.as_str()) == focused.as_deref()
+                        })
                     });
                     match (current, action) {
                         (Some(index), KeybindAction::PreviousAgent) => {
@@ -203,11 +282,18 @@ impl ClientShellState {
                 _ => unreachable!("endpoint agent navigation"),
             };
             let target = &agents[next];
+            let focus_pane =
+                self.session_click_target(&target.endpoint_id, target.pane_id.clone());
             if self.focus_or_activate(
                 target.endpoint_id.clone(),
-                ClientEndpointFocusTarget::Pane(target.pane_id.clone()),
+                ClientEndpointFocusTarget::Pane(focus_pane),
                 outcome,
             ) {
+                self.pending_agent_focus = Some((
+                    target.endpoint_id.clone(),
+                    target.pane_id.clone(),
+                    std::time::Instant::now(),
+                ));
                 if target.endpoint_id == self.active_endpoint_id {
                     self.reveal_endpoint_agent(
                         &target.endpoint_id,
@@ -232,6 +318,7 @@ impl ClientShellState {
     ) -> bool {
         self.pending_workspace_highlight = None;
         self.pending_agent_reveal = None;
+        self.pending_agent_focus = None;
         let online = self.endpoint_is_online(&endpoint_id);
         if !online && !endpoint_id.is_local() {
             let label = self.endpoint_label(&endpoint_id).to_owned();
@@ -256,12 +343,12 @@ impl ClientShellState {
         target: ClientEndpointFocusTarget,
         outcome: &mut ClientShellInput,
     ) -> bool {
-        #[cfg(windows)]
         if !self.notification_target_is_current(&endpoint_id, &target) {
             return false;
         }
         self.pending_workspace_highlight = None;
         self.pending_agent_reveal = None;
+        self.pending_agent_focus = None;
         let online = self.endpoint_is_online(&endpoint_id);
         if !online && !endpoint_id.is_local() {
             let label = self.endpoint_label(&endpoint_id).to_owned();
@@ -288,7 +375,6 @@ impl ClientShellState {
                         pane_id,
                     })
                 }
-                #[cfg(windows)]
                 ClientEndpointFocusTarget::Notification { pane_id, .. } => {
                     crate::api::schema::Method::PaneFocus(crate::api::schema::PaneTarget {
                         pane_id,

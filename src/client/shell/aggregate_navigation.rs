@@ -53,7 +53,34 @@ pub(super) struct AggregateAgentTarget {
     pub(super) pane_id: String,
 }
 
+/// `merge`: list a split tab as one session (the agent-first sidebar; see `tab_sessions`).
 pub(super) fn aggregate_agent_rows<'a>(
+    endpoints: &'a [ClientShellEndpoint],
+    active_endpoint_id: &ClientEndpointId,
+    sort: crate::config::AgentPanelSortConfig,
+    merge: bool,
+) -> Vec<AggregateAgentRow<'a>> {
+    let mut rows = all_aggregate_agent_rows(endpoints, active_endpoint_id, sort);
+    // A plain shell is listed only while you are in it, so finished sessions and
+    // the placeholder workspace each server keeps for attached clients don't pile up.
+    // Shells opened from the new-session picker are kept (session_kind token).
+    rows.retain(|row| {
+        !super::tab_sessions::is_companion(row.endpoint.snapshot, row.agent, merge)
+            && !super::session_launcher::is_hidden_shell(
+                row.endpoint.snapshot,
+                row.agent,
+                row.endpoint.endpoint_id == active_endpoint_id
+                    && super::tab_sessions::any_focused(
+                        row.endpoint.snapshot,
+                        &row.agent.pane_id,
+                        merge,
+                    ),
+            )
+    });
+    rows
+}
+
+fn all_aggregate_agent_rows<'a>(
     endpoints: &'a [ClientShellEndpoint],
     active_endpoint_id: &ClientEndpointId,
     sort: crate::config::AgentPanelSortConfig,
@@ -260,12 +287,86 @@ impl crate::agent_view_eval::AgentViewEntry for ClientAgentViewEntry<'_> {
     }
 }
 
+pub(super) fn aggregate_agent_rows_triaged<'a>(
+    endpoints: &'a [ClientShellEndpoint],
+    active_endpoint_id: &ClientEndpointId,
+    sort: crate::config::AgentPanelSortConfig,
+    triage: &super::triage::TriageState,
+    merge: bool,
+) -> Vec<AggregateAgentRow<'a>> {
+    let mut rows = aggregate_agent_rows(endpoints, active_endpoint_id, sort, merge);
+    // A selected agent view owns the order; triage only sorts the plain list.
+    let custom_view = endpoints
+        .iter()
+        .find(|endpoint| &endpoint.endpoint_id == active_endpoint_id)
+        .and_then(|endpoint| endpoint.snapshot.as_deref())
+        .is_some_and(|snapshot| snapshot.agent_view_label.is_some());
+    if sort == crate::config::AgentPanelSortConfig::Priority && !custom_view {
+        rows.sort_by_key(|row| {
+            // The lead's name, lane and order; the most urgent pane's state.
+            let entry = triage.resolve(row.endpoint.endpoint_id, row.agent);
+            let members =
+                super::tab_sessions::members(row.endpoint.snapshot, &row.agent.pane_id, merge);
+            let state = triage
+                .session_state(row.endpoint.endpoint_id, &members)
+                .unwrap_or_else(|| triage.row_state(row.endpoint.endpoint_id, row.agent));
+            let status = state.status;
+            let lane = super::triage::TriageState::display_lane(&entry, status);
+            let prio = super::triage::TriageState::lane_priority(status, entry.status);
+            let group = state.group();
+            (
+                lane,
+                row.endpoint.stale(),
+                group,
+                std::cmp::Reverse(prio),
+                std::cmp::Reverse(row.recency),
+            )
+        });
+    }
+    rows
+}
+
+pub(super) fn online_agent_targets_triaged(
+    endpoints: &[ClientShellEndpoint],
+    active_endpoint_id: &ClientEndpointId,
+    sort: crate::config::AgentPanelSortConfig,
+    triage: &super::triage::TriageState,
+    merge: bool,
+) -> Vec<AggregateAgentTarget> {
+    aggregate_agent_rows_triaged(endpoints, active_endpoint_id, sort, triage, merge)
+        .into_iter()
+        .filter(|row| {
+            if row.endpoint.stale() {
+                return false;
+            }
+            if triage.later_collapsed {
+                let entry = triage.resolve(row.endpoint.endpoint_id, row.agent);
+                // A split session surfaces to Now when any of its panes needs you.
+                let members =
+                    super::tab_sessions::members(row.endpoint.snapshot, &row.agent.pane_id, merge);
+                let status = triage
+                    .session_state(row.endpoint.endpoint_id, &members)
+                    .map_or(row.agent.agent_status, |state| state.status);
+                let lane = super::triage::TriageState::display_lane(&entry, status);
+                if lane == super::triage::AgentLane::Later {
+                    return false;
+                }
+            }
+            true
+        })
+        .map(|row| AggregateAgentTarget {
+            endpoint_id: row.endpoint.endpoint_id.clone(),
+            pane_id: row.agent.pane_id.clone(),
+        })
+        .collect()
+}
+
 pub(super) fn online_agent_targets(
     endpoints: &[ClientShellEndpoint],
     active_endpoint_id: &ClientEndpointId,
     sort: crate::config::AgentPanelSortConfig,
 ) -> Vec<AggregateAgentTarget> {
-    aggregate_agent_rows(endpoints, active_endpoint_id, sort)
+    aggregate_agent_rows(endpoints, active_endpoint_id, sort, false)
         .into_iter()
         .filter(|row| !row.endpoint.stale())
         .map(|row| AggregateAgentTarget {

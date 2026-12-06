@@ -709,6 +709,38 @@ impl ClientShellState {
                     self.record_binding(binding, outcome);
                     return None;
                 }
+                if self.config.agent_first_sidebar && key.modifiers.is_empty() {
+                    match key.code {
+                        KeyCode::Char('a') => {
+                            self.mode = return_mode;
+                            self.mark_focused_agent_handled(outcome);
+                            outcome.repaint = true;
+                            return None;
+                        }
+                        KeyCode::Char('t') => {
+                            self.mode = return_mode;
+                            self.open_focused_agent_triage_menu();
+                            outcome.repaint = true;
+                            return None;
+                        }
+                        KeyCode::Char('l') => {
+                            self.mode = return_mode;
+                            self.toggle_focused_agent_lane(
+                                super::triage::AgentLane::Later,
+                                outcome,
+                            );
+                            outcome.repaint = true;
+                            return None;
+                        }
+                        KeyCode::Char('u') => {
+                            self.mode = return_mode;
+                            self.toggle_focused_agent_lane(super::triage::AgentLane::Next, outcome);
+                            outcome.repaint = true;
+                            return None;
+                        }
+                        _ => {}
+                    }
+                }
                 self.mode = return_mode;
                 outcome.repaint = true;
                 None
@@ -995,10 +1027,12 @@ impl ClientShellState {
                 })
                 .is_some(),
             KeybindMatch::Action(KeybindAction::FocusAgent(index)) => {
-                super::aggregate_navigation::online_agent_targets(
+                super::aggregate_navigation::online_agent_targets_triaged(
                     &self.endpoints,
                     &self.active_endpoint_id,
                     self.config.agent_panel_sort,
+                    &self.triage,
+                    self.config.agent_first_sidebar,
                 )
                 .get(*index)
                 .is_some()

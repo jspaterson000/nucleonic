@@ -10,6 +10,7 @@ pub(super) fn dispatch_client_shell_actions(
 ) -> Result<(Vec<crossterm::event::MouseEvent>, bool), ClientError> {
     let mut replay_mouse = Vec::new();
     let mut repaint = false;
+    let mut background_endpoints = Vec::new();
     for action in actions {
         match action {
             shell::ClientShellAction::Endpoint {
@@ -17,17 +18,30 @@ pub(super) fn dispatch_client_shell_actions(
                 boot_id,
                 request,
             } => {
+                let background_safe = matches!(
+                    request.method,
+                    crate::api::schema::Method::PaneReportMetadata(_)
+                        | crate::api::schema::Method::WorkspaceClose(_)
+                );
                 if let Some(connection) = endpoints.connection(&endpoint_id).filter(|connection| {
-                    endpoints.active_id() == &endpoint_id
-                        && (endpoints.active_surface_available()
+                    if endpoints.active_id() == &endpoint_id {
+                        endpoints.active_surface_available()
                             // The coherent target is visible before its input fence opens.
                             // Retain workspace navigation; sending remains gated below.
                             || (connection.surface_active
                                 && matches!(
                                     request.method,
                                     crate::api::schema::Method::WorkspaceFocus(_)
-                                )))
+                                ))
+                    } else {
+                        background_safe
+                    }
                 }) {
+                    if endpoints.active_id() != &endpoint_id
+                        && !background_endpoints.contains(&endpoint_id)
+                    {
+                        background_endpoints.push(endpoint_id.clone());
+                    }
                     endpoint_commands.enqueue(endpoint_id, connection.generation, boot_id, request);
                 } else if let Some(shell) = shell.as_deref_mut() {
                     repaint |= shell.cancel_endpoint_request(&request.id);
@@ -70,7 +84,15 @@ pub(super) fn dispatch_client_shell_actions(
     if endpoints.active_surface_available() {
         let active_endpoint = endpoints.active_id().clone();
         let cancelled = endpoint_commands.send_next(&active_endpoint, endpoints);
-        if let Some(shell) = shell {
+        if let Some(shell) = shell.as_deref_mut() {
+            for request_id in cancelled {
+                repaint |= shell.cancel_endpoint_request(&request_id);
+            }
+        }
+    }
+    for bg_endpoint in background_endpoints {
+        let cancelled = endpoint_commands.send_next(&bg_endpoint, endpoints);
+        if let Some(shell) = shell.as_deref_mut() {
             for request_id in cancelled {
                 repaint |= shell.cancel_endpoint_request(&request_id);
             }

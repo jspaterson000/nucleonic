@@ -36,11 +36,7 @@ pub(crate) enum ClientEndpointFocusTarget {
     Workspace(String),
     Tab(String),
     Pane(String),
-    #[cfg(windows)]
-    Notification {
-        pane_id: String,
-        boot_id: String,
-    },
+    Notification { pane_id: String, boot_id: String },
 }
 
 impl ClientShellState {
@@ -577,6 +573,12 @@ impl ClientShellState {
         self.endpoints[index]
             .agent_presentation
             .project_snapshot_for_generation(&mut snapshot, generation);
+        if self.config.agent_first_sidebar && snapshot.agent_view_label.is_none() {
+            super::session_launcher::include_shell_sessions(
+                &mut snapshot,
+                &self.endpoints[index].label,
+            );
+        }
         let presented_surface = if acknowledge_surface && endpoint_id == &self.active_endpoint_id {
             self.pane_surface.as_ref()
         } else {
@@ -618,6 +620,8 @@ impl ClientShellState {
                 .iter()
                 .any(|agent| &agent.pane_id == pane_id)
         });
+        let active = endpoint_id == &self.active_endpoint_id;
+        self.triage.observe_snapshot(endpoint_id, &snapshot, active);
         let endpoint = &mut self.endpoints[index];
         endpoint.agent_recency = recency;
         endpoint.snapshot_generation = generation;
@@ -711,6 +715,19 @@ impl ClientShellState {
             return;
         };
         if endpoint_id == &self.active_endpoint_id {
+            if let Some((pending_ep, pending_pane, _)) = &self.pending_agent_focus {
+                let landed = pending_ep == endpoint_id
+                    && snapshot.focused_pane_id.as_deref().is_some_and(|pane| {
+                        super::tab_sessions::lead_pane_id(
+                            &snapshot,
+                            pane,
+                            self.config.agent_first_sidebar,
+                        ) == *pending_pane
+                    });
+                if landed {
+                    self.pending_agent_focus = None;
+                }
+            }
             self.apply_active_snapshot(snapshot, generation);
         }
     }

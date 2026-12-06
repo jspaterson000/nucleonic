@@ -144,7 +144,9 @@ mod tests {
 
     #[test]
     fn installations_never_reuse_or_move_existing_files() {
-        let _guard = crate::config::test_config_env_lock().lock().unwrap();
+        let _guard = crate::config::test_config_env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let base = std::env::temp_dir().join(format!(
             "herdr-installations-{}-{}",
             std::process::id(),

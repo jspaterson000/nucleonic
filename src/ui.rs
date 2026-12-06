@@ -4,7 +4,7 @@ mod onboarding;
 mod panes;
 mod release_notes;
 mod scrollbar;
-mod sidebar;
+pub(crate) mod sidebar;
 mod status;
 mod tab_surface;
 mod text;

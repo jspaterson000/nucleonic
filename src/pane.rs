@@ -4570,6 +4570,8 @@ mod tests {
 
     #[cfg(unix)]
     fn capture_shell_output(command: &str, extra_env: &[(&str, &str)]) -> String {
+        // The child inherits the process environment, which other tests change.
+        let _lock = crate::integration::integration_env_lock();
         let pair = native_pty_system()
             .openpty(PtySize {
                 rows: 24,

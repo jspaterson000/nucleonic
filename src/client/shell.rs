@@ -4,6 +4,7 @@ mod actions;
 mod agent_sidebar;
 mod aggregate_navigation;
 mod machine_diagnostics;
+mod session_launcher;
 mod workspace_navigation;
 use workspace_navigation::{PendingWorkspaceHighlight, WorkspaceNavigationTarget};
 mod composition;
@@ -33,7 +34,10 @@ mod scroll;
 mod settings;
 mod state;
 mod surface_patch;
+mod tab_sessions;
 mod text_editor;
+mod triage;
+mod usage;
 mod word_selection;
 mod worktrees;
 use text_editor::TextEditor;
@@ -188,7 +192,7 @@ fn status_icon(
         ) => "●",
         (StatusIndicatorStyle::Dots, AgentStatus::Idle) => "○",
         (StatusIndicatorStyle::Dots, AgentStatus::Unknown) => "·",
-        (StatusIndicatorStyle::Symbols, AgentStatus::Blocked) => "×",
+        (StatusIndicatorStyle::Symbols, AgentStatus::Blocked) => "●",
         (StatusIndicatorStyle::Symbols, AgentStatus::Working) => "◐",
         (StatusIndicatorStyle::Symbols, AgentStatus::Done) => "✓",
         (StatusIndicatorStyle::Symbols, AgentStatus::Idle) => "○",
@@ -228,10 +232,12 @@ fn status_color(
 ) -> ratatui::style::Color {
     use crate::api::schema::AgentStatus;
     match status {
-        AgentStatus::Working => palette.yellow,
+        // Calm palette: colour only where it means something. Red = needs
+        // you, green = finished and unread, accent = busy, grey = resting.
+        AgentStatus::Working => palette.blue,
         AgentStatus::Blocked => palette.red,
-        AgentStatus::Done => palette.teal,
-        AgentStatus::Idle => palette.green,
+        AgentStatus::Done => palette.green,
+        AgentStatus::Idle => palette.overlay0,
         AgentStatus::Unknown => palette.overlay0,
     }
 }

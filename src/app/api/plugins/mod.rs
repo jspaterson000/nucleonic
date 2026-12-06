@@ -1062,6 +1062,9 @@ action = "bootstrap"
 
     #[test]
     fn plugin_link_creates_stable_config_and_state_dirs() {
+        let _guard = crate::config::test_config_env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut app = test_app();
         let root = unique_temp_path("plugin-link-dirs");
         let config_dir = super::env::plugin_config_dir("example.config-dirs");
@@ -1091,6 +1094,9 @@ platforms = ["linux", "macos", "windows"]
 
     #[test]
     fn plugin_link_seeds_stable_config_dir_from_legacy_unhashed_dir() {
+        let _guard = crate::config::test_config_env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut app = test_app();
         let root = unique_temp_path("plugin-link-legacy-config");
         let config_dir = super::env::plugin_config_dir("example.legacy-config");
@@ -1129,6 +1135,9 @@ platforms = ["linux", "macos", "windows"]
 
     #[test]
     fn plugin_link_lists_and_unlinks_manifest() {
+        let _guard = crate::config::test_config_env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut app = test_app();
         let root = unique_temp_path("plugin-link");
         write_manifest(&root);
@@ -1210,6 +1219,9 @@ platforms = ["linux", "macos", "windows"]
 
     #[test]
     fn plugin_manifest_preserves_whitespace_only_command_arguments() {
+        let _guard = crate::config::test_config_env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let root = unique_temp_path("plugin-whitespace-argv");
         write_manifest_content(
             &root,
@@ -1236,6 +1248,9 @@ command = ["awk", "-F", "\t", " {print $1} "]
 
     #[test]
     fn plugin_manifest_rejects_empty_command_elements() {
+        let _guard = crate::config::test_config_env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         for (name, command) in [("array", "[]"), ("element", r#"["echo", ""]"#)] {
             let root = unique_temp_path(&format!("plugin-empty-command-{name}"));
             write_manifest_content(
@@ -1265,6 +1280,9 @@ command = {command}
 
     #[test]
     fn plugin_manifest_preserves_legacy_event_order_with_exact_argv() {
+        let _guard = crate::config::test_config_env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let root = unique_temp_path("plugin-event-whitespace-order");
         write_manifest_content(
             &root,
@@ -1305,6 +1323,9 @@ command = ["echo", " a", "first "]
 
     #[test]
     fn plugin_link_rejects_invalid_github_source_path() {
+        let _guard = crate::config::test_config_env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut app = test_app();
         let root = unique_temp_path("plugin-invalid-source");
         write_manifest(&root);
@@ -1334,6 +1355,9 @@ command = ["echo", " a", "first "]
 
     #[test]
     fn link_rejects_invalid_min_herdr_versions() {
+        let _guard = crate::config::test_config_env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let cases = [
             (
                 "plugin-missing-min-herdr",
@@ -1402,6 +1426,9 @@ command = ["echo", "board"]
 
     #[test]
     fn link_rejects_duplicate_action_ids() {
+        let _guard = crate::config::test_config_env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let root = unique_temp_path("plugin-duplicate-action");
         write_manifest_content(
             &root,
@@ -1431,6 +1458,9 @@ command = ["echo", "b"]
 
     #[test]
     fn link_rejects_dotted_action_ids() {
+        let _guard = crate::config::test_config_env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let root = unique_temp_path("plugin-dotted-action");
         write_manifest_content(
             &root,
@@ -1455,6 +1485,9 @@ command = ["echo", "build"]
 
     #[test]
     fn link_rejects_duplicate_pane_ids() {
+        let _guard = crate::config::test_config_env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let root = unique_temp_path("plugin-duplicate-pane");
         write_manifest_content(
             &root,
@@ -1484,6 +1517,9 @@ command = ["echo", "b"]
 
     #[test]
     fn startup_hook_manifest_loads() {
+        let _guard = crate::config::test_config_env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let root = unique_temp_path("plugin-startup-manifest");
         write_manifest_content(
             &root,
@@ -1516,6 +1552,9 @@ platforms = ["linux", "macos"]
 
     #[test]
     fn smoke_fixture_manifest_loads() {
+        let _guard = crate::config::test_config_env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let plugin = load_plugin_manifest("tests/fixtures/plugin-smoke", true)
             .expect("smoke fixture should load");
         assert_eq!(plugin.plugin_id, "example.smoke");
@@ -1527,6 +1566,9 @@ platforms = ["linux", "macos"]
 
     #[test]
     fn plugin_command_output_reader_caps_and_marks_truncation() {
+        let _guard = crate::config::test_config_env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let output = read_capped_plugin_output("abcdef".as_bytes(), 3);
 
         assert_eq!(output, "abc\n[herdr truncated plugin output after 3 bytes]");
@@ -1534,6 +1576,9 @@ platforms = ["linux", "macos"]
 
     #[test]
     fn plugin_enable_disable_updates_registry_state() {
+        let _guard = crate::config::test_config_env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut app = test_app();
         let root = unique_temp_path("plugin-enable-disable");
         write_manifest(&root);
@@ -1585,6 +1630,9 @@ platforms = ["linux", "macos"]
 
     #[test]
     fn plugin_pane_open_requires_installed_plugin() {
+        let _guard = crate::config::test_config_env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut app = test_app();
         let response = app.handle_api_request(Request {
             id: "pane-open".into(),
@@ -1608,6 +1656,9 @@ platforms = ["linux", "macos"]
 
     #[test]
     fn plugin_pane_open_rejects_popup_size_for_non_popup_placement() {
+        let _guard = crate::config::test_config_env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut app = test_app();
         let root = unique_temp_path("plugin-pane-non-popup-size-param");
         write_manifest(&root);
@@ -2484,6 +2535,9 @@ command = ["sh", "-c", "printf %s ${{HERDR_PANE_ID-unset}} > '{}'; sleep 1"]
 
     #[test]
     fn manifest_action_list_and_invoke_with_context() {
+        let _guard = crate::config::test_config_env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut app = test_app();
         let root = unique_temp_path("plugin-action-list");
         write_manifest(&root);
@@ -2562,6 +2616,9 @@ command = ["sh", "-c", "printf %s ${{HERDR_PANE_ID-unset}} > '{}'; sleep 1"]
 
     #[test]
     fn stale_registry_entries_are_visible_but_not_runnable() {
+        let _guard = crate::config::test_config_env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut app = test_app();
         let root = unique_temp_path("plugin-stale-registry");
         write_manifest(&root);
@@ -2629,7 +2686,9 @@ command = ["sh", "-c", "printf %s ${{HERDR_PANE_ID-unset}} > '{}'; sleep 1"]
 
     #[test]
     fn non_cli_plugin_consumers_refresh_global_enabled_state() {
-        let _guard = crate::config::test_config_env_lock().lock().unwrap();
+        let _guard = crate::config::test_config_env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let previous_config_home = std::env::var_os("XDG_CONFIG_HOME");
         let base = unique_temp_path("plugin-global-refresh");
         std::env::set_var("XDG_CONFIG_HOME", &base);
@@ -2723,7 +2782,9 @@ command = ["sh", "-c", "printf %s ${{HERDR_PANE_ID-unset}} > '{}'; sleep 1"]
 
     #[test]
     fn running_plugin_command_keeps_its_files_after_app_teardown() {
-        let _guard = crate::config::test_config_env_lock().lock().unwrap();
+        let _guard = crate::config::test_config_env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let base = unique_temp_path("plugin-worker-lease");
         let previous_config = std::env::var_os("XDG_CONFIG_HOME");
         let previous_state = std::env::var_os("XDG_STATE_HOME");
@@ -2804,6 +2865,9 @@ command = ["sh", "-c", "printf %s ${{HERDR_PANE_ID-unset}} > '{}'; sleep 1"]
     #[cfg(unix)]
     #[test]
     fn manifest_action_invoke_runs_command_and_captures_log() {
+        let _guard = crate::config::test_config_env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut app = test_app();
         let root = unique_temp_path("plugin-action-runner");
         write_manifest_content(
@@ -2871,6 +2935,9 @@ command = ["sh", "-c", "printf '%s' \"$HERDR_PLUGIN_ACTION_ID\""]
     #[cfg(unix)]
     #[test]
     fn manifest_action_invoke_injects_plugin_paths() {
+        let _guard = crate::config::test_config_env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut app = test_app();
         let root = unique_temp_path("plugin-action-path-env");
         write_manifest_content(
@@ -2980,6 +3047,9 @@ command = ["sh", "-c", "printf '%s\n%s\n%s' \"$HERDR_PLUGIN_ROOT\" \"$HERDR_PLUG
     #[cfg(unix)]
     #[test]
     fn startup_hooks_run_once_with_plugin_environment() {
+        let _guard = crate::config::test_config_env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut app = test_app();
         let root = unique_temp_path("plugin-startup-hook");
         let capture = root.join("startup.txt");
@@ -3017,6 +3087,9 @@ command = ["sh", "-c", "printf '%s:%s' \"$HERDR_PLUGIN_ID\" \"$HERDR_PLUGIN_EVEN
     #[cfg(unix)]
     #[test]
     fn event_hooks_use_event_target_context() {
+        let _guard = crate::config::test_config_env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut app = test_app();
         app.state.workspaces = vec![
             crate::workspace::Workspace::test_new("active"),
@@ -3085,6 +3158,9 @@ command = ["sh", "-c", "printf '%s' \"$HERDR_PLUGIN_CONTEXT_JSON\" > {}"]
 
     #[test]
     fn plugin_command_limit_rejects_and_logs() {
+        let _guard = crate::config::test_config_env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut app = test_app();
         let root = unique_temp_path("plugin-command-limit");
         write_manifest(&root);
@@ -3117,6 +3193,9 @@ command = ["sh", "-c", "printf '%s' \"$HERDR_PLUGIN_CONTEXT_JSON\" > {}"]
 
     #[test]
     fn closed_event_context_uses_closed_target_ids() {
+        let _guard = crate::config::test_config_env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut app = test_app();
         app.state.workspaces = vec![crate::workspace::Workspace::test_new("closed-events")];
         app.state.ensure_test_terminals();
@@ -3242,6 +3321,9 @@ command = ["sh", "-c", "printf '%s' \"$HERDR_PLUGIN_CONTEXT_JSON\" > {}"]
     #[cfg(unix)]
     #[test]
     fn plugin_link_handler_invokes_action_with_clicked_url_context() {
+        let _guard = crate::config::test_config_env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut app = test_app();
         app.state.workspaces = vec![crate::workspace::Workspace::test_new("link-handler")];
         app.state.ensure_test_terminals();
@@ -3315,6 +3397,9 @@ action = "open"
 
     #[test]
     fn plugin_link_handlers_keep_manifest_order_for_overlapping_patterns() {
+        let _guard = crate::config::test_config_env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut app = test_app();
         let root = unique_temp_path("plugin-link-handler-order");
         write_manifest_content(
@@ -3362,6 +3447,9 @@ action = "generic"
 
     #[test]
     fn plugin_link_rejects_invalid_link_handler_pattern() {
+        let _guard = crate::config::test_config_env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut app = test_app();
         let root = unique_temp_path("plugin-bad-link-handler-pattern");
         write_manifest_content(
@@ -3405,6 +3493,9 @@ action = "open"
 
     #[test]
     fn plugin_link_rejects_link_handler_unknown_action() {
+        let _guard = crate::config::test_config_env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut app = test_app();
         let root = unique_temp_path("plugin-bad-link-handler-action");
         write_manifest_content(
@@ -3445,6 +3536,9 @@ action = "missing"
 
     #[test]
     fn manifest_action_invoke_builds_default_workspace_context() {
+        let _guard = crate::config::test_config_env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut app = test_app();
         app.state.workspaces = vec![crate::workspace::Workspace::test_new("issue")];
         app.state.workspaces[0].identity_cwd = "/tmp/issue".into();
@@ -3543,6 +3637,9 @@ command = ["show-ctx"]
 
     #[test]
     fn manifest_action_invoke_returns_plugin_disabled_when_disabled() {
+        let _guard = crate::config::test_config_env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut app = test_app();
         let root = unique_temp_path("plugin-disabled");
         write_manifest(&root);
@@ -3605,6 +3702,9 @@ command = ["sh", "-c", "echo ok"]
 
     #[test]
     fn link_with_unknown_event_name_succeeds_with_warning() {
+        let _guard = crate::config::test_config_env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut app = test_app();
         let root = unique_temp_path("plugin-bad-event");
         write_manifest_with_bad_event(&root);
@@ -3653,6 +3753,9 @@ command = ["sh", "-c", "echo ok"]
 
     #[test]
     fn output_changed_event_hooks_do_not_run_even_if_event_is_emitted() {
+        let _guard = crate::config::test_config_env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut app = test_app();
         let root = unique_temp_path("plugin-output-hook");
         write_manifest_with_bad_event(&root);
@@ -3677,6 +3780,9 @@ command = ["sh", "-c", "echo ok"]
 
     #[test]
     fn unlink_removes_plugin_pane_records_for_that_plugin() {
+        let _guard = crate::config::test_config_env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut app = test_app();
         let root = unique_temp_path("plugin-unlink-panes");
         write_manifest(&root);
@@ -3730,6 +3836,9 @@ command = ["sh", "-c", "echo ok"]
 
     #[test]
     fn plugin_pane_record_survives_pane_move() {
+        let _guard = crate::config::test_config_env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut app = test_app();
         app.state.workspaces = vec![crate::workspace::Workspace::test_new("plugin-move")];
         app.state.ensure_test_terminals();
@@ -3777,6 +3886,9 @@ command = ["sh", "-c", "echo ok"]
 
     #[test]
     fn pane_exit_removes_plugin_pane_record() {
+        let _guard = crate::config::test_config_env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut app = test_app();
         app.state.workspaces = vec![crate::workspace::Workspace::test_new("plugin-exit")];
         app.state.ensure_test_terminals();
@@ -3801,6 +3913,9 @@ command = ["sh", "-c", "echo ok"]
 
     #[test]
     fn registry_round_trip_via_explicit_path() {
+        let _guard = crate::config::test_config_env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let root = unique_temp_path("plugin-registry-rt");
         write_manifest(&root);
 
@@ -3835,6 +3950,9 @@ command = ["sh", "-c", "echo ok"]
 
     #[test]
     fn reload_manifests_keeps_entry_with_warning_when_manifest_gone() {
+        let _guard = crate::config::test_config_env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let root = unique_temp_path("plugin-missing-manifest");
         write_manifest(&root);
 
@@ -3863,6 +3981,9 @@ command = ["sh", "-c", "echo ok"]
 
     #[test]
     fn manifest_with_platforms_parses_correctly() {
+        let _guard = crate::config::test_config_env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let root = unique_temp_path("plugin-platforms");
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(
@@ -3912,6 +4033,9 @@ command = ["run.bat"]
 
     #[test]
     fn effective_platform_resolution_inherits_from_plugin() {
+        let _guard = crate::config::test_config_env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         use crate::api::schema::PluginPlatform;
         let plugin_platforms = Some(vec![PluginPlatform::Linux, PluginPlatform::Macos]);
         let no_override: Option<Vec<PluginPlatform>> = None;
@@ -3933,6 +4057,9 @@ command = ["run.bat"]
 
     #[test]
     fn invoke_on_unsupported_platform_returns_error() {
+        let _guard = crate::config::test_config_env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut app = test_app();
         let root = unique_temp_path("plugin-platform-reject");
         std::fs::create_dir_all(&root).unwrap();
@@ -3999,6 +4126,9 @@ command = ["act"]
 
     #[test]
     fn invoke_with_action_platform_override_uses_action_platforms() {
+        let _guard = crate::config::test_config_env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut app = test_app();
         let root = unique_temp_path("plugin-platform-action-override");
         std::fs::create_dir_all(&root).unwrap();
@@ -4061,6 +4191,9 @@ command = ["act"]
 
     #[test]
     fn invoke_with_undeclared_platforms_succeeds() {
+        let _guard = crate::config::test_config_env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut app = test_app();
         let root = unique_temp_path("plugin-platform-undeclared");
         std::fs::create_dir_all(&root).unwrap();
@@ -4120,6 +4253,9 @@ command = ["act"]
 
     #[test]
     fn link_with_invalid_platform_string_fails() {
+        let _guard = crate::config::test_config_env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let root = unique_temp_path("plugin-bad-platform");
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(
@@ -4152,6 +4288,9 @@ command = ["act"]
 
     #[test]
     fn registry_round_trip_preserves_platforms() {
+        let _guard = crate::config::test_config_env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let root = unique_temp_path("plugin-platform-rt");
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(

@@ -55,6 +55,8 @@ impl ClientShellState {
                     == Some(ClientEndpointStatus::Online)
         });
         let mut render_state = render::ShellRenderState {
+            usage: &self.usage,
+            triage: &self.triage,
             machine_diagnostics: &self.machine_diagnostics,
             endpoints: &self.endpoints,
             active_endpoint_id: &self.active_endpoint_id,
@@ -211,6 +213,8 @@ impl ClientShellState {
             snapshot,
             &self.config,
             render::ShellRenderState {
+                usage: &self.usage,
+                triage: &self.triage,
                 machine_diagnostics: &self.machine_diagnostics,
                 endpoints: &self.endpoints,
                 active_endpoint_id: &self.active_endpoint_id,

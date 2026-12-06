@@ -79,6 +79,36 @@ impl ClientContextMenuOverlay {
                 ]);
                 items
             }
+            ClientContextMenuTarget::Agent {
+                session_key,
+                lane,
+                is_done,
+                retire,
+                ..
+            } => {
+                use super::triage::AgentLane;
+                let mut items = vec![item("Rename", Action::Rename)];
+                if session_key.is_some() {
+                    items.push(item("Re-title", Action::AgentRetitle));
+                }
+                if *is_done {
+                    items.push(item("Mark handled", Action::AgentMarkHandled));
+                }
+                if retire.is_some() {
+                    items.push(item("Remove merged worktree", Action::AgentRemoveWorktree));
+                }
+                if *lane != AgentLane::Now {
+                    items.push(item("Move to Now", Action::AgentMoveNow));
+                }
+                if *lane != AgentLane::Next {
+                    items.push(item("Move to Next", Action::AgentMoveNext));
+                }
+                if *lane != AgentLane::Later {
+                    items.push(item("Move to Later", Action::AgentMoveLater));
+                }
+                items.push(item("Close session", Action::AgentClose));
+                items
+            }
         }
     }
 }
@@ -140,6 +170,341 @@ impl ClientShellState {
             y,
             highlighted: 0,
         }));
+    }
+
+    pub(super) fn open_agent_context_menu(
+        &mut self,
+        endpoint_id: ClientEndpointId,
+        pane_id: String,
+        x: u16,
+        y: u16,
+    ) {
+        let Some(agent) = self.find_endpoint_agent(&endpoint_id, &pane_id) else {
+            return;
+        };
+        let triage_key = super::triage::TriageState::key_for(&endpoint_id, agent);
+        let fallback_key = super::triage::TriageState::fallback_key(&endpoint_id, &pane_id);
+        let entry = self.triage.resolve(&endpoint_id, agent);
+        let merge = self.config.agent_first_sidebar;
+        let members = self
+            .endpoints
+            .iter()
+            .find(|endpoint| endpoint.endpoint_id == endpoint_id)
+            .and_then(|endpoint| endpoint.snapshot.as_deref())
+            .map(|snapshot| super::tab_sessions::members(snapshot, &pane_id, merge))
+            .unwrap_or_default();
+        let effective = self
+            .triage
+            .session_state(&endpoint_id, &members)
+            .map_or_else(
+                || self.triage.effective_status(&endpoint_id, agent, &entry),
+                |state| state.status,
+            );
+        let is_done = effective == crate::api::schema::AgentStatus::Done;
+        // Offer to remove the worktree of a landed PR: this machine only, and
+        // only while no pane of the session is working or waiting on you.
+        let busy = members.iter().any(|member| {
+            matches!(
+                self.triage.row_state(&endpoint_id, member).status,
+                crate::api::schema::AgentStatus::Working | crate::api::schema::AgentStatus::Blocked
+            )
+        });
+        let token = |name: &str| super::triage::token_value(&agent.tokens, name);
+        let session_key = token("session_key")
+            .filter(|v| !v.is_empty())
+            .map(str::to_owned);
+        let retire = (endpoint_id == ClientEndpointId::Local
+            && !busy
+            && token("pr_state") == Some("landed"))
+        .then(|| token("worktree").zip(token("branch")))
+        .flatten()
+        .map(|(worktree, branch)| (worktree.to_owned(), branch.to_owned()));
+        let state_change_seq = agent.state_change_seq;
+        let workspace_id = agent.workspace_id.clone();
+        self.overlay = Some(ClientShellOverlay::ContextMenu(ClientContextMenuOverlay {
+            target: ClientContextMenuTarget::Agent {
+                endpoint_id,
+                pane_id,
+                workspace_id,
+                triage_key,
+                fallback_key,
+                session_key,
+                lane: entry.lane,
+                is_done,
+                state_change_seq,
+                retire,
+            },
+            x,
+            y,
+            highlighted: 0,
+        }));
+    }
+
+    /// Run `herdr-retire` for a landed worktree, off the UI thread. The script
+    /// owns every safety check (refusing uncommitted work) and logs to
+    /// `~/.local/state/herdr/retire.log`.
+    fn retire_worktree(worktree: String, branch: String) {
+        let Some(home) = std::env::var_os("HOME") else {
+            return;
+        };
+        let script = std::path::Path::new(&home).join(".local/bin/herdr-retire");
+        if !script.is_file() {
+            return;
+        }
+        let _ = std::thread::Builder::new()
+            .name("herdr-retire".into())
+            .spawn(move || {
+                let _ = std::process::Command::new(script)
+                    .arg(worktree)
+                    .arg(branch)
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .status();
+            });
+    }
+
+    /// The focused pane's session, named by its lead pane (see `tab_sessions`).
+    fn focused_session_pane_id(&self) -> Option<String> {
+        let pane_id = self.focused_pane_id()?;
+        let merge = self.config.agent_first_sidebar;
+        Some(
+            self.snapshot
+                .as_deref()
+                .map_or(pane_id.clone(), |snapshot| {
+                    super::tab_sessions::lead_pane_id(snapshot, &pane_id, merge)
+                }),
+        )
+    }
+
+    /// Mark every finished pane of the lead's session handled, so a split
+    /// session drops to Idle as one.
+    fn mark_session_companions_handled(&mut self, endpoint_id: &ClientEndpointId, lead: &str) {
+        let merge = self.config.agent_first_sidebar;
+        let companions = self
+            .endpoints
+            .iter()
+            .find(|endpoint| &endpoint.endpoint_id == endpoint_id)
+            .and_then(|endpoint| endpoint.snapshot.as_deref())
+            .map(|snapshot| {
+                super::tab_sessions::members(snapshot, lead, merge)
+                    .into_iter()
+                    .filter(|agent| agent.pane_id != lead && agent.agent.is_some())
+                    .map(|agent| {
+                        (
+                            super::triage::TriageState::key_for(endpoint_id, agent),
+                            super::triage::TriageState::fallback_key(endpoint_id, &agent.pane_id),
+                            agent.state_change_seq,
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        for (key, fallback, seq) in companions {
+            self.triage.mark_handled(key, fallback, seq);
+        }
+    }
+
+    pub(super) fn open_focused_agent_triage_menu(&mut self) {
+        let Some(pane_id) = self.focused_session_pane_id() else {
+            return;
+        };
+        let endpoint_id = self.active_endpoint_id.clone();
+        let (x, y) = self
+            .hits
+            .endpoint_agents
+            .iter()
+            .find(|(_, ep, pid)| ep == &endpoint_id && pid == &pane_id)
+            .map(|(rect, _, _)| (rect.x.saturating_add(4), rect.y.saturating_add(1)))
+            .or_else(|| {
+                self.hits
+                    .agents
+                    .iter()
+                    .find(|(_, pid)| pid == &pane_id)
+                    .map(|(rect, _)| (rect.x.saturating_add(4), rect.y.saturating_add(1)))
+            })
+            .unwrap_or((4, 4));
+        self.open_agent_context_menu(endpoint_id, pane_id, x, y);
+    }
+
+    pub(super) fn mark_focused_agent_handled(&mut self, outcome: &mut ClientShellInput) {
+        let Some(pane_id) = self.focused_session_pane_id() else {
+            return;
+        };
+        let endpoint_id = self.active_endpoint_id.clone();
+        let Some(agent) = self.find_endpoint_agent(&endpoint_id, &pane_id) else {
+            return;
+        };
+        let key = super::triage::TriageState::key_for(&endpoint_id, agent);
+        let fb = super::triage::TriageState::fallback_key(&endpoint_id, &pane_id);
+        let seq = agent.state_change_seq;
+        let entry = self.triage.mark_handled(key, fb, seq);
+        self.mark_session_companions_handled(&endpoint_id, &pane_id);
+        self.sync_triage_metadata(&endpoint_id, &pane_id, &entry, outcome);
+    }
+
+    pub(super) fn toggle_focused_agent_lane(
+        &mut self,
+        target_lane: super::triage::AgentLane,
+        outcome: &mut ClientShellInput,
+    ) {
+        let Some(pane_id) = self.focused_session_pane_id() else {
+            return;
+        };
+        let endpoint_id = self.active_endpoint_id.clone();
+        let Some(agent) = self.find_endpoint_agent(&endpoint_id, &pane_id) else {
+            return;
+        };
+        let key = super::triage::TriageState::key_for(&endpoint_id, agent);
+        let fb = super::triage::TriageState::fallback_key(&endpoint_id, &pane_id);
+        let current = self.triage.resolve(&endpoint_id, agent);
+        let next_lane = if current.lane == target_lane {
+            super::triage::AgentLane::Now
+        } else {
+            target_lane
+        };
+        let entry = self.triage.set_lane(key, fb, next_lane);
+        self.sync_triage_metadata(&endpoint_id, &pane_id, &entry, outcome);
+        if next_lane == super::triage::AgentLane::Later {
+            self.focus_first_now_agent_if_other(&endpoint_id, &pane_id, outcome);
+        }
+    }
+
+    pub(super) fn find_endpoint_agent(
+        &self,
+        endpoint_id: &ClientEndpointId,
+        pane_id: &str,
+    ) -> Option<&crate::protocol::ClientShellAgent> {
+        if let Some(ep) = self
+            .endpoints
+            .iter()
+            .find(|ep| &ep.endpoint_id == endpoint_id)
+        {
+            if let Some(snapshot) = ep.snapshot.as_deref() {
+                if let Some(agent) = snapshot.agents.iter().find(|a| a.pane_id == pane_id) {
+                    return Some(agent);
+                }
+            }
+        }
+        if endpoint_id == &self.active_endpoint_id {
+            return self
+                .snapshot
+                .as_deref()
+                .and_then(|s| s.agents.iter().find(|a| a.pane_id == pane_id));
+        }
+        None
+    }
+
+    /// Mirror a local manual rename (or blank reset) into `herdr-name` off the UI
+    /// thread so auto-naming respects the user's title and stops nagging the agent.
+    pub(super) fn sync_herdr_name_local(session_key: String, name: Option<String>) {
+        if cfg!(test) {
+            return;
+        }
+        let Some(home) = std::env::var_os("HOME") else {
+            return;
+        };
+        let script = std::path::Path::new(&home).join(".local/bin/herdr-name");
+        if !script.is_file() {
+            return;
+        }
+        let _ = std::thread::Builder::new()
+            .name("herdr-name-sync".into())
+            .spawn(move || {
+                let mut cmd = std::process::Command::new(script);
+                match name {
+                    Some(name) => {
+                        cmd.arg("set-id").arg(session_key).arg(name);
+                    }
+                    None => {
+                        cmd.arg("clear-user").arg(session_key);
+                    }
+                }
+                let _ = cmd
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .status();
+            });
+    }
+
+    pub(super) fn sync_triage_metadata(
+        &mut self,
+        endpoint_id: &ClientEndpointId,
+        pane_id: &str,
+        entry: &super::triage::TriageEntry,
+        outcome: &mut ClientShellInput,
+    ) {
+        self.sync_triage_metadata_with_retitle(endpoint_id, pane_id, entry, None, outcome);
+    }
+
+    fn sync_triage_metadata_with_retitle(
+        &mut self,
+        endpoint_id: &ClientEndpointId,
+        pane_id: &str,
+        entry: &super::triage::TriageEntry,
+        retitle_nonce: Option<String>,
+        outcome: &mut ClientShellInput,
+    ) {
+        let mut tokens = HashMap::new();
+        tokens.insert(
+            "triage_lane".to_owned(),
+            entry.lane.as_token().map(str::to_owned),
+        );
+        tokens.insert(
+            "triage_status".to_owned(),
+            entry.status.map(|s| s.as_token().to_owned()),
+        );
+        tokens.insert("triage_name".to_owned(), entry.name.clone());
+        if let Some(nonce) = retitle_nonce {
+            tokens.insert("triage_retitle".to_owned(), Some(nonce));
+        }
+        self.push_method_for_endpoint(
+            endpoint_id,
+            crate::api::schema::Method::PaneReportMetadata(
+                crate::api::schema::PaneReportMetadataParams {
+                    pane_id: pane_id.to_owned(),
+                    source: "herdr-triage".to_owned(),
+                    agent: None,
+                    applies_to_source: None,
+                    title: None,
+                    display_agent: None,
+                    state_labels: HashMap::new(),
+                    tokens,
+                    clear_title: false,
+                    clear_display_agent: false,
+                    clear_state_labels: false,
+                    seq: None,
+                    ttl_ms: None,
+                },
+            ),
+            outcome,
+        );
+    }
+
+    fn focus_first_now_agent_if_other(
+        &mut self,
+        moved_endpoint: &ClientEndpointId,
+        moved_pane: &str,
+        outcome: &mut ClientShellInput,
+    ) {
+        let targets = super::aggregate_navigation::online_agent_targets_triaged(
+            &self.endpoints,
+            &self.active_endpoint_id,
+            self.config.agent_panel_sort,
+            &self.triage,
+            self.config.agent_first_sidebar,
+        );
+        if let Some(next) = targets
+            .into_iter()
+            .find(|t| &t.endpoint_id != moved_endpoint || t.pane_id != moved_pane)
+        {
+            self.focus_or_activate(
+                next.endpoint_id,
+                ClientEndpointFocusTarget::Pane(next.pane_id),
+                outcome,
+            );
+        }
     }
 
     pub(super) fn open_pane_context_menu(&mut self, pane_id: String, x: u16, y: u16) {
@@ -215,8 +580,134 @@ impl ClientShellState {
                 action,
                 outcome,
             ),
+            ClientContextMenuTarget::Agent {
+                retire: Some((worktree, branch)),
+                ..
+            } if action == ClientContextMenuAction::AgentRemoveWorktree => {
+                Self::retire_worktree(worktree, branch);
+            }
+            ClientContextMenuTarget::Agent {
+                endpoint_id,
+                pane_id,
+                workspace_id,
+                triage_key,
+                fallback_key,
+                session_key,
+                state_change_seq,
+                ..
+            } => self.activate_agent_context_action(
+                endpoint_id,
+                pane_id,
+                workspace_id,
+                triage_key,
+                fallback_key,
+                session_key,
+                state_change_seq,
+                action,
+                outcome,
+            ),
         }
         outcome.repaint = true;
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn activate_agent_context_action(
+        &mut self,
+        endpoint_id: ClientEndpointId,
+        pane_id: String,
+        workspace_id: String,
+        triage_key: String,
+        fallback_key: String,
+        session_key: Option<String>,
+        state_change_seq: u64,
+        action: ClientContextMenuAction,
+        outcome: &mut ClientShellInput,
+    ) {
+        use super::triage::AgentLane;
+        match action {
+            ClientContextMenuAction::Rename => {
+                let current = self
+                    .find_endpoint_agent(&endpoint_id, &pane_id)
+                    .map(|agent| {
+                        let entry = self.triage.resolve(&endpoint_id, agent);
+                        entry.name.unwrap_or_else(|| {
+                            super::triage::token_value(&agent.tokens, "session_title")
+                                .map(str::to_owned)
+                                .or_else(|| agent.title.clone())
+                                .unwrap_or_default()
+                        })
+                    })
+                    .unwrap_or_default();
+                self.overlay = Some(ClientShellOverlay::Rename(ClientRenameOverlay {
+                    title: "rename session (blank = auto)",
+                    input: TextEditor::new(&current, true),
+                    target: ClientRenameTarget::Session {
+                        endpoint_id,
+                        pane_id,
+                        triage_key,
+                        fallback_key,
+                        session_key,
+                    },
+                }));
+            }
+            ClientContextMenuAction::AgentRetitle => {
+                let base = self
+                    .find_endpoint_agent(&endpoint_id, &pane_id)
+                    .map(|agent| self.triage.resolve(&endpoint_id, agent))
+                    .unwrap_or_default();
+                let entry = self.triage.set_name(triage_key, fallback_key, base, None);
+                let nonce = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(1, |d| d.as_millis())
+                    .to_string();
+                self.sync_triage_metadata_with_retitle(
+                    &endpoint_id,
+                    &pane_id,
+                    &entry,
+                    Some(nonce),
+                    outcome,
+                );
+            }
+            ClientContextMenuAction::AgentMarkHandled => {
+                let entry = self
+                    .triage
+                    .mark_handled(triage_key, fallback_key, state_change_seq);
+                self.mark_session_companions_handled(&endpoint_id, &pane_id);
+                self.sync_triage_metadata(&endpoint_id, &pane_id, &entry, outcome);
+            }
+            ClientContextMenuAction::AgentMoveNow => {
+                let entry = self
+                    .triage
+                    .set_lane(triage_key, fallback_key, AgentLane::Now);
+                self.sync_triage_metadata(&endpoint_id, &pane_id, &entry, outcome);
+            }
+            ClientContextMenuAction::AgentMoveNext => {
+                let entry = self
+                    .triage
+                    .set_lane(triage_key, fallback_key, AgentLane::Next);
+                self.sync_triage_metadata(&endpoint_id, &pane_id, &entry, outcome);
+            }
+            ClientContextMenuAction::AgentMoveLater => {
+                let was_focused = endpoint_id == self.active_endpoint_id
+                    && self.focused_pane_id().as_deref() == Some(pane_id.as_str());
+                let entry = self
+                    .triage
+                    .set_lane(triage_key, fallback_key, AgentLane::Later);
+                self.sync_triage_metadata(&endpoint_id, &pane_id, &entry, outcome);
+                if was_focused {
+                    self.focus_first_now_agent_if_other(&endpoint_id, &pane_id, outcome);
+                }
+            }
+            ClientContextMenuAction::AgentClose => {
+                self.request_workspace_close_on_endpoint(
+                    endpoint_id,
+                    workspace_id,
+                    None,
+                    outcome,
+                );
+            }
+            _ => {}
+        }
     }
 
     fn activate_workspace_context_action(

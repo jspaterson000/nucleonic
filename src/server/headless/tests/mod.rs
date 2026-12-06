@@ -71,9 +71,12 @@ fn test_headless_server_with_event_hub(event_hub: api::EventHub) -> HeadlessServ
     );
 
     app.state.default_shell = crate::app::exiting_test_command().into();
+    // macOS clocks tick in microseconds, so time alone can repeat a socket dir.
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let dir = std::env::temp_dir().join(format!(
-        "hh-{}-{}",
+        "hh-{}-{}-{}",
         std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos())
@@ -4910,7 +4913,9 @@ fn windows_shutdown_probe_preserves_panes_and_agent_sessions() {
             count > 0
         })
     }
-    let _guard = crate::config::test_config_env_lock().lock().unwrap();
+    let _guard = crate::config::test_config_env_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     struct RestoreEnv([(&'static str, Option<std::ffi::OsString>); 2]);
     impl Drop for RestoreEnv {
         fn drop(&mut self) {

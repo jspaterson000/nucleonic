@@ -1213,10 +1213,10 @@ async fn run_client_loop(
                 }
                 // Direct terminal attach is Unix-only; every Windows client uses ClientShell.
             }
-            #[cfg(windows)]
             ClientLoopEvent::NotificationActivated(target) => {
                 if let Some(shell) = state.shell.as_mut() {
                     let outcome = shell.activate_system_notification(target);
+                    #[cfg(windows)]
                     if !outcome.actions.is_empty() {
                         crate::platform::foreground_desktop_notification_host();
                     }
@@ -1817,7 +1817,6 @@ async fn run_client_loop(
                             handle_shell_notification_effects(
                                 effects,
                                 &state.sound_config,
-                                #[cfg(windows)]
                                 &event_tx,
                             );
                             if let Some(frame) = frame {
@@ -1913,7 +1912,7 @@ async fn run_client_loop(
                         let Some(completed) = completed else {
                             continue;
                         };
-                        let (repaint, actions) = state.shell.as_mut().map_or_else(
+                        let (mut repaint, actions) = state.shell.as_mut().map_or_else(
                             || (false, Vec::new()),
                             |shell| {
                                 if completed.generation == generation
@@ -1932,6 +1931,15 @@ async fn run_client_loop(
                                 }
                             },
                         );
+                        if write_stream.active_id() != &completed.endpoint_id {
+                            let cancelled = endpoint_commands
+                                .send_next(&completed.endpoint_id, &mut write_stream);
+                            if let Some(shell) = state.shell.as_mut() {
+                                for request_id in cancelled {
+                                    repaint |= shell.cancel_endpoint_request(&request_id);
+                                }
+                            }
+                        }
                         if let Some(shell) = state.shell.as_mut() {
                             shell.reconcile_input_source();
                         }
@@ -2309,6 +2317,7 @@ async fn run_client_loop(
                     let (effects, outcome, frame) = {
                         let shell = state.shell.as_mut().expect("checked shell mode");
                         let mut outcome = shell.tick_selection_autoscroll(now);
+                        shell.tick_session_launch(now, &mut outcome);
                         for expired in expired_endpoints {
                             if !shell.endpoint_is_active(&expired.endpoint_id) {
                                 continue;
@@ -2325,19 +2334,15 @@ async fn run_client_loop(
                         outcome.repaint |= notification_repaint
                             | shell.tick_copy_feedback(now)
                             | shell.tick_workspace_highlight(now)
-                            | shell.tick_endpoint_error(now);
+                            | shell.tick_endpoint_error(now)
+                            | shell.tick_usage(now);
                         let frame = outcome
                             .repaint
                             .then(|| shell.compose(state.reported_size.0, state.reported_size.1))
                             .flatten();
                         (effects, outcome, frame)
                     };
-                    handle_shell_notification_effects(
-                        effects,
-                        &state.sound_config,
-                        #[cfg(windows)]
-                        &event_tx,
-                    );
+                    handle_shell_notification_effects(effects, &state.sound_config, &event_tx);
                     if finish_client_shell_input(
                         &mut state,
                         outcome,

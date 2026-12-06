@@ -26,21 +26,41 @@ pub(in crate::client::shell) fn workspace_active_background(
 
 pub(in crate::client::shell) fn collapsed_sidebar_sections(
     area: Rect,
+    agents_first: bool,
 ) -> (Rect, Option<u16>, Rect) {
     let content = Rect::new(area.x, area.y, area.width.saturating_sub(1), area.height);
     if content.is_empty() {
         return (Rect::default(), None, Rect::default());
     }
     if content.height < 7 {
-        return (content, None, Rect::default());
+        return if agents_first {
+            (Rect::default(), None, content)
+        } else {
+            (content, None, Rect::default())
+        };
     }
-    let workspace_height = content.height.div_ceil(2);
-    let divider_y = content.y + workspace_height;
-    let detail_height = content.height.saturating_sub(workspace_height + 1);
+    if !agents_first {
+        let workspace_height = content.height.div_ceil(2);
+        let divider_y = content.y + workspace_height;
+        return (
+            Rect::new(content.x, content.y, content.width, workspace_height),
+            Some(divider_y),
+            Rect::new(
+                content.x,
+                divider_y + 1,
+                content.width,
+                content.height.saturating_sub(workspace_height + 1),
+            ),
+        );
+    }
+    let agent_height = (content.height.saturating_mul(3) / 4).min(content.height.saturating_sub(3));
+    let workspace_height = content.height.saturating_sub(agent_height + 1);
+    let divider_y = content.y + agent_height;
+    let detail_height = agent_height;
     (
-        Rect::new(content.x, content.y, content.width, workspace_height),
+        Rect::new(content.x, divider_y + 1, content.width, workspace_height),
         Some(divider_y),
-        Rect::new(content.x, divider_y + 1, content.width, detail_height),
+        Rect::new(content.x, content.y, content.width, detail_height),
     )
 }
 
@@ -56,7 +76,8 @@ pub(crate) fn render_collapsed_sidebar(
     let selection_background = workspace_selection_background(palette);
     let active_background = workspace_active_background(palette, selected_workspace_id.is_some());
     render_sidebar_background(buffer, area, palette);
-    let (workspace_area, divider_y, detail_area) = collapsed_sidebar_sections(area);
+    let (workspace_area, divider_y, detail_area) =
+        collapsed_sidebar_sections(area, config.agent_first_sidebar);
     for (index, workspace) in snapshot
         .workspaces
         .iter()
@@ -211,10 +232,17 @@ pub(crate) fn render_sidebar(
     } else {
         Rect::new(area.right().saturating_sub(1), area.y, 1, area.height)
     };
-    let (workspace_area, detail_area) =
-        crate::ui::expanded_sidebar_sections(area, state.sidebar_section_split);
-    hits.sidebar_section_divider =
-        crate::ui::sidebar_section_divider_rect(area, state.sidebar_section_split);
+    let (workspace_area, detail_area) = crate::ui::expanded_sidebar_sections(
+        area,
+        state.sidebar_section_split,
+        config.agent_first_sidebar,
+    );
+    let detail_area = super::usage::render(buffer, detail_area, state.usage, palette);
+    hits.sidebar_section_divider = crate::ui::sidebar_section_divider_rect(
+        area,
+        state.sidebar_section_split,
+        config.agent_first_sidebar,
+    );
     put_text(
         buffer,
         workspace_area.x,
@@ -435,6 +463,7 @@ pub(crate) fn render_sidebar(
         detail_area,
         snapshot,
         config,
+        state.triage,
         state.agent_scroll,
         hits,
     );

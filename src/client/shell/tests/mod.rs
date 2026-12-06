@@ -262,3 +262,7 @@ mod mobile;
 mod mouse_selection;
 mod popup_focus_projection;
 mod startup_overlays;
+
+mod calm_preview;
+mod session_launcher;
+mod session_order;

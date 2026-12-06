@@ -335,12 +335,18 @@ pub(crate) fn local_stream_peer_description(stream: &crate::ipc::LocalStream) ->
     Some(description)
 }
 
+// The disposition is process-wide. Under test, other tests write to closed
+// sockets in parallel, and a default SIGPIPE would kill the whole run.
 pub(crate) fn begin_cli_output() {
-    set_sigpipe_disposition(libc::SIG_DFL);
+    if !cfg!(test) {
+        set_sigpipe_disposition(libc::SIG_DFL);
+    }
 }
 
 pub(crate) fn end_cli_output() {
-    set_sigpipe_disposition(libc::SIG_IGN);
+    if !cfg!(test) {
+        set_sigpipe_disposition(libc::SIG_IGN);
+    }
 }
 
 pub(crate) fn remote_ssh_config_paths() -> super::RemoteSshConfigPaths {

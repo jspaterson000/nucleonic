@@ -802,6 +802,95 @@ fn build_terminal_notifier_command(
     }
 }
 
+/// A notification that runs `on_click` when clicked. terminal-notifier runs its
+/// `-execute` command on click; that command writes the id to this client's socket.
+pub fn show_actionable_desktop_notification(
+    title: &str,
+    body: Option<&str>,
+    on_click: Box<dyn FnOnce() + Send>,
+) -> std::io::Result<bool> {
+    let Some(clicks) = notification_clicks() else {
+        return show_desktop_notification(title, body);
+    };
+    let id = clicks.register(on_click);
+    let mut command = |program: &str| Command::new(program);
+    let activate_bundle_id = verified_terminal_bundle_identifier(&mut command);
+    let mut cmd = command("terminal-notifier");
+    build_terminal_notifier_command(&mut cmd, title, body, activate_bundle_id.as_deref());
+    cmd.arg("-execute").arg(format!(
+        "echo {id} | /usr/bin/nc -w 1 -U '{}'",
+        clicks.path.display()
+    ));
+    if run_notification_command(cmd).unwrap_or(false) {
+        return Ok(true);
+    }
+    clicks.forget(id);
+    show_osascript_notification(title, body, &mut command)
+}
+
+type NotificationClick = Box<dyn FnOnce() + Send>;
+
+struct NotificationClicks {
+    path: PathBuf,
+    pending: std::sync::Mutex<(u64, std::collections::BTreeMap<u64, NotificationClick>)>,
+}
+
+impl NotificationClicks {
+    // Unclicked notifications are never reported, so keep only the most recent ones.
+    const MAX_PENDING: usize = 64;
+
+    fn register(&self, on_click: NotificationClick) -> u64 {
+        let mut pending = self.pending.lock().unwrap_or_else(|err| err.into_inner());
+        pending.0 += 1;
+        let id = pending.0;
+        pending.1.insert(id, on_click);
+        while pending.1.len() > Self::MAX_PENDING {
+            pending.1.pop_first();
+        }
+        id
+    }
+
+    fn forget(&self, id: u64) -> Option<NotificationClick> {
+        let mut pending = self.pending.lock().unwrap_or_else(|err| err.into_inner());
+        pending.1.remove(&id)
+    }
+}
+
+fn notification_clicks() -> Option<&'static NotificationClicks> {
+    static CLICKS: OnceLock<Option<NotificationClicks>> = OnceLock::new();
+    CLICKS
+        .get_or_init(|| {
+            let path =
+                std::env::temp_dir().join(format!("herdr-notify-{}.sock", std::process::id()));
+            let _ = std::fs::remove_file(&path);
+            let listener = std::os::unix::net::UnixListener::bind(&path).ok()?;
+            std::thread::Builder::new()
+                .name("herdr-notify-clicks".into())
+                .spawn(move || {
+                    use std::io::{BufRead, Read};
+                    for stream in listener.incoming().flatten() {
+                        let mut line = String::new();
+                        // One line per click. macOS nc ignores our hang-up, hence its -w 1.
+                        let _ = std::io::BufReader::new(stream.take(32)).read_line(&mut line);
+                        let clicked = line
+                            .trim()
+                            .parse::<u64>()
+                            .ok()
+                            .and_then(|id| CLICKS.get().and_then(Option::as_ref)?.forget(id));
+                        if let Some(on_click) = clicked {
+                            on_click();
+                        }
+                    }
+                })
+                .ok()?;
+            Some(NotificationClicks {
+                path,
+                pending: Default::default(),
+            })
+        })
+        .as_ref()
+}
+
 fn show_osascript_notification(
     title: &str,
     body: Option<&str>,

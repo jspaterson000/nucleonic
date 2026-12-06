@@ -58,7 +58,7 @@ fn current_workspace_view() -> crate::api::schema::AgentViewSetParams {
     }
 }
 
-fn state_with_remote() -> (ClientShellState, ClientEndpointId) {
+pub(super) fn state_with_remote() -> (ClientShellState, ClientEndpointId) {
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
     let profile = remote_profile();
     let endpoint_id = ClientEndpointId::Ssh(profile.id.clone());
@@ -1296,7 +1296,7 @@ fn aggregate_agents_use_configured_rows_machine_token_and_status_colors() {
         .collect::<Vec<_>>()
         .join("\n");
     assert!(text.contains("○ Local · local agent"), "frame: {text}");
-    assert!(text.contains("× Build · remote agent"), "frame: {text}");
+    assert!(text.contains("● Build · remote agent"), "frame: {text}");
     assert!(text.contains("grouped"), "frame: {text}");
     let toggle = state.hits.agent_sort_toggle;
     assert!(!toggle.is_empty());
@@ -1318,7 +1318,7 @@ fn aggregate_agents_use_configured_rows_machine_token_and_status_colors() {
     assert!(buffer
         .content()
         .iter()
-        .any(|cell| cell.symbol() == "×" && cell.fg == state.config.palette.red));
+        .any(|cell| cell.symbol() == "●" && cell.fg == state.config.palette.red));
 }
 
 #[test]
@@ -1723,6 +1723,7 @@ fn selected_position_sort_uses_public_tab_and_pane_numbers() {
         &state.endpoints,
         &state.active_endpoint_id,
         crate::config::AgentPanelSortConfig::Priority,
+        false,
     )
     .into_iter()
     .map(|row| row.agent.name.as_deref().expect("agent name"))
@@ -1784,6 +1785,8 @@ fn aggregate_priority_uses_client_observed_recency_across_machines() {
             < text.find("Local · local agent").expect("local agent")
     );
 
+    // A finished session (done) sorts above idle ones, and indexed
+    // navigation follows the same order.
     remote.agents = vec![agent("remote agent", AgentStatus::Idle, 3)];
     state.set_endpoint_snapshot(&endpoint_id, Box::new(remote));
     let text = frame_text(&mut state);
@@ -2250,7 +2253,7 @@ fn disconnected_active_endpoint_freezes_surface_and_marks_cached_ui_stale() {
     let stale_icon = buffer
         .content()
         .iter()
-        .find(|cell| cell.symbol() == "×")
+        .find(|cell| cell.symbol() == "●")
         .expect("stale blocked icon");
     assert_eq!(stale_icon.fg, state.config.palette.overlay0);
 }
@@ -2838,4 +2841,123 @@ fn navigator_foreign_workspace_heading_keeps_the_workspace_target() {
             target: Some(ClientEndpointFocusTarget::Workspace(workspace_id)),
         }] if activated == &endpoint_id && workspace_id == "ws_1"
     ));
+}
+
+#[test]
+fn agents_lead_sidebar_and_machine_hits_follow_visual_order() {
+    let (mut state, _) = state_with_remote();
+    state.config.agent_first_sidebar = true;
+    state.sidebar_section_split = 0.25;
+    state.endpoints[0].label = "mac".into();
+    state.endpoints[1].label = "workstation".into();
+    let frame = state.compose(100, 40).expect("agent-first sidebar");
+    let rows = frame
+        .cells
+        .chunks(frame.width as usize)
+        .map(|row| {
+            row.iter()
+                .map(|cell| cell.symbol.as_str())
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>();
+    if std::env::var_os("HERDR_PREVIEW_SIDEBAR").is_some() {
+        for row in &rows {
+            println!("{}", row.chars().take(36).collect::<String>());
+        }
+    }
+    let agents = rows
+        .iter()
+        .position(|row| row.contains(" Sessions"))
+        .unwrap();
+    let machines = rows
+        .iter()
+        .position(|row| row.contains(" machines"))
+        .unwrap();
+    assert!(agents < machines);
+    assert!(state.hits.agent_body.height > state.hits.workspace_body.height);
+    assert!(state
+        .hits
+        .machines
+        .iter()
+        .all(|hit| hit.rect.y >= machines as u16));
+    // One line per machine, named (the machines box dropped its OS glyphs).
+    assert!(rows.iter().skip(machines).any(|row| row.contains("Mac")));
+    assert!(rows.iter().skip(machines).any(|row| row.contains("Workstation")));
+}
+
+#[test]
+fn agent_first_machines_box_is_fixed_with_no_collapse_or_divider() {
+    let (mut state, _) = state_with_remote();
+    state.config.agent_first_sidebar = true;
+    state.sidebar_section_split = 0.25;
+    // One line per machine at the bottom: a fixed box, so no collapse arrow
+    // and no draggable section divider.
+    state.compose(100, 40).expect("agent-first frame");
+    assert!(state
+        .hits
+        .machines
+        .iter()
+        .all(|hit| hit.collapse_toggle.is_empty()));
+    assert!(state.hits.sidebar_section_divider.is_empty());
+    let first_machine = state
+        .hits
+        .machines
+        .iter()
+        .map(|hit| hit.rect.y)
+        .min()
+        .unwrap();
+    assert!(state.hits.agent_body.bottom() <= first_machine);
+}
+
+#[test]
+fn usage_sits_between_agents_and_machines_without_overlapping_hits() {
+    for count in [1, 15] {
+        let (mut state, _) = state_with_remote();
+        state.config.agent_first_sidebar = true;
+        state.sidebar_width = 40;
+        state.config.sidebar_max_width = 48;
+        state.sidebar_section_split = 0.25;
+        state.usage.enabled = true;
+        let mut snapshot = snapshot();
+        snapshot.agents = (0..count)
+            .map(|i| {
+                let mut row = agent("Claude", crate::api::schema::AgentStatus::Working, 1);
+                row.pane_id = format!("usage-agent-{i}");
+                row
+            })
+            .collect();
+        state.set_snapshot(Box::new(snapshot));
+        let frame = state.compose(100, 40).unwrap();
+        let rows = frame
+            .cells
+            .chunks(frame.width as usize)
+            .map(|row| {
+                row.iter()
+                    .map(|cell| cell.symbol.as_str())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>();
+        let usage_row = rows.iter().position(|row| row.contains("─ usage")).unwrap() as u16;
+        let machine_row = rows
+            .iter()
+            .position(|row| row.contains(" machines"))
+            .unwrap() as u16;
+        assert!(state.hits.agent_body.bottom() <= usage_row);
+        assert!(usage_row < machine_row);
+        assert!(state
+            .hits
+            .endpoint_agents
+            .iter()
+            .all(|(rect, _, _)| rect.bottom() <= usage_row));
+        assert!(state
+            .hits
+            .machines
+            .iter()
+            .all(|hit| hit.rect.y >= machine_row));
+        if std::env::var_os("HERDR_PREVIEW_USAGE").is_some() && count == 1 {
+            for row in rows {
+                println!("{}", row.chars().take(40).collect::<String>());
+            }
+        }
+    }
 }

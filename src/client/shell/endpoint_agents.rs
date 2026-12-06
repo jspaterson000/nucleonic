@@ -1,4 +1,5 @@
 use super::render::put_text;
+use super::triage::TriageState;
 use super::*;
 
 pub(super) fn render_collapsed(
@@ -7,9 +8,10 @@ pub(super) fn render_collapsed(
     endpoints: &[ClientShellEndpoint],
     active_endpoint_id: &ClientEndpointId,
     config: &ClientShellConfig,
+    triage: &TriageState,
     hits: &mut ShellHitMap,
 ) {
-    let rows = agent_rows(endpoints, active_endpoint_id, config);
+    let rows = agent_rows(endpoints, active_endpoint_id, config, triage);
     for (index, row) in rows.into_iter().take(area.height as usize).enumerate() {
         let rect = Rect::new(area.x, area.y + index as u16, area.width, 1);
         if row.agent.focused {
@@ -42,6 +44,7 @@ pub(super) fn render_collapsed(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn render_expanded(
     buffer: &mut Buffer,
     area: Rect,
@@ -49,6 +52,7 @@ pub(super) fn render_expanded(
     endpoints: &[ClientShellEndpoint],
     active_endpoint_id: &ClientEndpointId,
     config: &ClientShellConfig,
+    triage: &TriageState,
     agent_scroll: &mut usize,
     hits: &mut ShellHitMap,
 ) {
@@ -61,18 +65,24 @@ pub(super) fn render_expanded(
     ) {
         return;
     }
-    let rows = agent_rows(endpoints, active_endpoint_id, config);
-    super::agent_sidebar::render_agent_list(
+    let rows = agent_rows(endpoints, active_endpoint_id, config, triage);
+    super::agent_sidebar::render_triaged_agent_list(
         buffer,
         area,
         &rows,
         agent_view_label.map(|_| " no matching agents"),
         config,
+        triage,
         agent_scroll,
         hits,
-        |row| row.agent.rows.len(),
-        |buffer, rect, row, hits| {
-            super::agent_sidebar::render_agent_row(buffer, rect, &row.agent, config);
+        |row| &row.agent,
+        |buffer, rect, row, compact, hits| {
+            if compact {
+                // Use compact later row rendering via agent_sidebar
+                render_compact_endpoint_row(buffer, rect, row, config);
+            } else {
+                super::agent_sidebar::render_agent_row(buffer, rect, &row.agent, config);
+            }
             if row.stale {
                 buffer.set_style(
                     rect,
@@ -87,6 +97,65 @@ pub(super) fn render_expanded(
     );
 }
 
+fn render_compact_endpoint_row(
+    buffer: &mut Buffer,
+    rect: Rect,
+    row: &EndpointAgentRow,
+    config: &ClientShellConfig,
+) {
+    let palette = &config.palette;
+    let bg = if row.agent.focused {
+        palette.active_row_bg
+    } else {
+        palette.sidebar_bg
+    };
+    buffer.set_style(rect, Style::default().bg(bg));
+    if row.agent.focused {
+        put_text(
+            buffer,
+            rect.x,
+            rect.y,
+            1,
+            "▎",
+            Style::default().fg(palette.accent).bg(bg),
+        );
+    }
+    let dot_color = match row.agent.manual_status {
+        Some(super::triage::ManualStatus::Review) => palette.text,
+        _ => palette.surface1,
+    };
+    put_text(
+        buffer,
+        rect.x + 3,
+        rect.y,
+        1,
+        "·",
+        Style::default().fg(dot_color).bg(bg),
+    );
+    let icon_w = super::agent_sidebar::session_icons_width(&row.agent.agent_icons).max(1) as u16;
+    let title_w = rect.width.saturating_sub(6 + icon_w);
+    let title_fg = if row.agent.focused {
+        palette.text
+    } else {
+        palette.subtext0
+    };
+    put_text(
+        buffer,
+        rect.x + 5,
+        rect.y,
+        title_w,
+        &row.agent.compact_title,
+        Style::default().fg(title_fg).bg(bg),
+    );
+    super::agent_sidebar::put_session_icons(
+        buffer,
+        rect,
+        &row.agent.agent_icons,
+        bg,
+        palette.overlay0,
+    );
+}
+
 impl ClientShellState {
     pub(super) fn reveal_endpoint_agent(
         &mut self,
@@ -97,21 +166,37 @@ impl ClientShellState {
         if body_height == 0 {
             return;
         }
-        let rows = agent_rows(&self.endpoints, &self.active_endpoint_id, &self.config);
-        let Some(target) = rows
+        let rows = agent_rows(
+            &self.endpoints,
+            &self.active_endpoint_id,
+            &self.config,
+            &self.triage,
+        );
+        // A pane beside the lead is listed on the lead's row.
+        let pane_id = self
+            .endpoints
             .iter()
-            .position(|row| &row.endpoint_id == endpoint_id && row.agent.pane_id == pane_id)
-        else {
+            .find(|endpoint| &endpoint.endpoint_id == endpoint_id)
+            .and_then(|endpoint| endpoint.snapshot.as_deref())
+            .map_or_else(
+                || pane_id.to_owned(),
+                |snapshot| {
+                    super::tab_sessions::lead_pane_id(
+                        snapshot,
+                        pane_id,
+                        self.config.agent_first_sidebar,
+                    )
+                },
+            );
+        let Some((heights, gaps, target)) = super::agent_sidebar::triaged_reveal_metrics(
+            &rows,
+            &self.config,
+            &self.triage,
+            |row| &row.agent,
+            |row| &row.endpoint_id == endpoint_id && row.agent.pane_id == pane_id,
+        ) else {
             return;
         };
-        let heights = rows
-            .iter()
-            .map(|row| row.agent.rows.len().max(1).min(u16::MAX as usize) as u16)
-            .collect::<Vec<_>>();
-        let mut gaps = vec![self.config.agents.row_gap; rows.len()];
-        if let Some(last) = gaps.last_mut() {
-            *last = 0;
-        }
         self.agent_scroll = super::scroll::list_scroll_start_to_reveal(
             &heights,
             &gaps,
@@ -133,20 +218,36 @@ fn agent_rows(
     endpoints: &[ClientShellEndpoint],
     active_endpoint_id: &ClientEndpointId,
     config: &ClientShellConfig,
+    triage: &TriageState,
 ) -> Vec<EndpointAgentRow> {
     let mut rendered_rows = endpoints
         .iter()
         .filter_map(|endpoint| {
             endpoint.snapshot.as_deref().map(|snapshot| {
+                // Agent-first names the machine plainly (e.g. Mac / Remote), like its machines box.
+                let machine = if config.agent_first_sidebar {
+                    super::endpoint_sidebar::machine_name(endpoint)
+                } else {
+                    endpoint.label.clone()
+                };
                 snapshot
                     .agents
                     .iter()
+                    .filter(|agent| {
+                        !super::tab_sessions::is_companion(
+                            snapshot,
+                            agent,
+                            config.agent_first_sidebar,
+                        )
+                    })
                     .filter_map(|agent| {
-                        super::agent_sidebar::agent_row(
+                        super::agent_sidebar::session_row(
                             snapshot,
                             &agent.pane_id,
                             config,
-                            Some(&endpoint.label),
+                            Some(&machine),
+                            &endpoint.endpoint_id,
+                            triage,
                         )
                     })
                     .map(|agent| ((endpoint.endpoint_id.clone(), agent.pane_id.clone()), agent))
@@ -156,10 +257,12 @@ fn agent_rows(
         .flatten()
         .collect::<HashMap<_, _>>();
 
-    super::aggregate_navigation::aggregate_agent_rows(
+    super::aggregate_navigation::aggregate_agent_rows_triaged(
         endpoints,
         active_endpoint_id,
         config.agent_panel_sort,
+        triage,
+        config.agent_first_sidebar,
     )
     .into_iter()
     .filter_map(|row| {

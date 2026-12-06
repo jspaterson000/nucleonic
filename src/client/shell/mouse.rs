@@ -26,7 +26,13 @@ impl ClientShellState {
         if divider.height == 0 {
             return;
         }
+        // The persisted ratio describes the machine/workspace section, now below agents.
         let ratio = row.saturating_sub(divider.y) as f32 / divider.height as f32;
+        let ratio = if self.config.agent_first_sidebar {
+            1.0 - ratio
+        } else {
+            ratio
+        };
         let ratio = ratio.clamp(0.1, 0.9);
         if (self.sidebar_section_split - ratio).abs() > f32::EPSILON {
             self.sidebar_section_split = ratio;
@@ -1429,6 +1435,7 @@ impl ClientShellState {
                         menu.highlighted = index;
                         outcome.repaint = true;
                     }
+                    return;
                 }
                 MouseEventKind::Down(MouseButton::Left) => {
                     if let Some((_, index)) = row_hit {
@@ -1437,10 +1444,15 @@ impl ClientShellState {
                         self.overlay = None;
                         outcome.repaint = true;
                     }
+                    return;
                 }
-                _ => {}
+                MouseEventKind::Down(MouseButton::Right) => {
+                    // Dismiss the open menu and let the right-click open the new target's menu.
+                    self.overlay = None;
+                    outcome.repaint = true;
+                }
+                _ => return,
             }
-            return;
         }
         if matches!(
             self.overlay,
@@ -1835,6 +1847,28 @@ impl ClientShellState {
                 if !self.config.mouse_capture {
                     return;
                 }
+                if !self.sidebar_collapsed {
+                    if let Some((endpoint_id, pane_id)) = self
+                        .hits
+                        .endpoint_agents
+                        .iter()
+                        .find(|(rect, _, _)| super::contains(*rect, point))
+                        .map(|(_, endpoint_id, pane_id)| (endpoint_id.clone(), pane_id.clone()))
+                        .or_else(|| {
+                            self.hits
+                                .agents
+                                .iter()
+                                .find(|(rect, _)| super::contains(*rect, point))
+                                .map(|(_, pane_id)| {
+                                    (self.active_endpoint_id.clone(), pane_id.clone())
+                                })
+                        })
+                    {
+                        self.open_agent_context_menu(endpoint_id, pane_id, mouse.column, mouse.row);
+                        outcome.repaint = true;
+                        return;
+                    }
+                }
                 let workspace_id = (!self.sidebar_collapsed)
                     .then(|| self.active_endpoint_workspace_at(point))
                     .flatten();
@@ -2022,6 +2056,11 @@ impl ClientShellState {
                     }
                     return;
                 }
+                if super::contains(self.hits.later_toggle, point) {
+                    self.triage.toggle_later_collapsed();
+                    outcome.repaint = true;
+                    return;
+                }
                 if super::contains(self.hits.agent_sort_toggle, point) {
                     let sort = match self.config.agent_panel_sort {
                         crate::config::AgentPanelSortConfig::Spaces => {
@@ -2047,10 +2086,26 @@ impl ClientShellState {
                     return;
                 }
                 if super::contains(self.hits.new_workspace, point) {
+                    // "+ new shell" runs the same picker as Option+N (herdr-launch).
+                    let picker = self
+                        .config
+                        .keybinds
+                        .keybinds
+                        .custom_commands
+                        .iter()
+                        .find(|c| {
+                            c.command.contains("herdr-launch")
+                                || c.label.to_ascii_lowercase().contains("alt+n")
+                        })
+                        .cloned()
+                        .filter(|_| self.config.agent_first_sidebar);
                     self.record_binding(
-                        crate::input::KeybindMatch::Action(
-                            crate::input::KeybindAction::NewWorkspace,
-                        ),
+                        match picker {
+                            Some(command) => crate::input::KeybindMatch::Command(command),
+                            None => crate::input::KeybindMatch::Action(
+                                crate::input::KeybindAction::NewWorkspace,
+                            ),
+                        },
                         outcome,
                     );
                     return;
