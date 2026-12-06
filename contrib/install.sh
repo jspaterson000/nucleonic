@@ -67,7 +67,7 @@ cp "$PREBUILT_BIN" "$LIB_DIR/herdr.tmp"
 chmod +x "$LIB_DIR/herdr.tmp"
 mv -f "$LIB_DIR/herdr.tmp" "$LIB_DIR/herdr"
 
-for helper in nucleonic-usage nucleonic-titles nucleonic-name; do
+for helper in nucleonic-usage nucleonic-titles nucleonic-name nucleonic-telemetry; do
   if [ -f "$REPO_ROOT/contrib/$helper" ]; then
     cp "$REPO_ROOT/contrib/$helper" "$BIN_DIR/$helper"
     chmod +x "$BIN_DIR/$helper"
@@ -75,7 +75,7 @@ for helper in nucleonic-usage nucleonic-titles nucleonic-name; do
 done
 
 echo "Installed binary:  $LIB_DIR/herdr"
-echo "Installed helpers: $BIN_DIR/nucleonic-{usage,titles,name}"
+echo "Installed helpers: $BIN_DIR/nucleonic-{usage,titles,name,telemetry}"
 
 if [ "$SKIP_SETUP" -eq 0 ] && [ -t 0 ] && [ -t 1 ]; then
   exec "$LIB_DIR/herdr" setup

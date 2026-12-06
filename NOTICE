@@ -10,9 +10,13 @@ Summary of modifications from upstream Herdr v0.9.5:
   Now / Next / Later lanes, split-tab session merging, status-first sorting, and
   streamlined context menu actions).
 - Added a client-local, provider-agnostic sidebar usage panel (`src/client/shell/usage.rs`)
-  with a dynamic `accounts` JSON schema and built-in universal Unicode provider glyphs.
+  with a dynamic `accounts` JSON schema, 7-day pacing ticks, hover pacing telemetry,
+  clickable fullscreen telemetry launch, and built-in universal Unicode provider glyphs.
+- Redesigned collapsed sidebar into a 7-col Omarchy icon dock rail and refined the
+  agent-first machines summary (`src/client/shell/endpoint_sidebar.rs`, `endpoint_agents.rs`, `sidebar.rs`).
+- Added 1-chord keyboard triage and attention-jump/bounce navigation (`src/client/shell/input.rs`, `context_menu.rs`).
 - Added an interactive terminal setup wizard (`src/cli/setup.rs`, `herdr setup` / `nucleonic setup`).
-- Added optional helper scripts, config example, installer (`contrib/`), and forecast helper (`tools/herdr-forecast`).
+- Added optional helper scripts, config example, installer (`contrib/`, including `nucleonic-telemetry`), and forecast helper (`tools/herdr-forecast`).
 - Updated `README.md` and `README.zh-CN.md` for Nucleonic.
 
 Nucleonic is not affiliated with or endorsed by Herdr, Anthropic, OpenAI, Google, or Cursor.

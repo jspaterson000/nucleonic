@@ -1,45 +1,85 @@
-# Nucleonic
+<div align="center">
 
-**A calm, agent-first terminal workspace for running parallel coding agents.**
+# NUCLEONIC
 
-Built on [Herdr](https://github.com/herdrdev/herdr) (Apache-2.0) — one Rust binary, no Electron, persistent background server, and multi-machine SSH support — extended with a triage-first sidebar, sharp terminal setup wizard, and an extensible multi-provider usage panel.
+### Mission control for parallel coding agents.
 
-> **Independent fork:** Nucleonic is a community derivative of Herdr v0.9.5. It is not affiliated with or endorsed by Herdr, Anthropic, OpenAI, Google, or Cursor.
+**Pure-black Omarchy aesthetics · Inbox-zero agent triage · Multi-account quota pacing & fullscreen Braille telemetry.**
 
-```text
-╭──────────────────────────────────────────╮
-│  NUCLEONIC                               │
-│  ──────────────────────────────────────  │
-│  NOW                                     │
-│  ◉  API rate limits         ◆ opus       │
-│  ◐  Sidebar scroll fix      ◇ gpt-5.4    │
-│                                          │
-│  NEXT                                    │
-│  ●  Cache invalidation      ✦ gemini-2.5 │
-│  ──────────────────────────────────────  │
-│  ◆  ████░░░░  38% 3h     ███░░░░░  42%   │
-│  ◇  ██░░░░░░  19% 4h     █████░░░  56%   │
-╰──────────────────────────────────────────╯
-```
+One native Rust binary. Zero Electron. Persistent sessions across macOS and remote Linux machines.
+
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-242428?style=flat-square&labelColor=0a0a0c)](LICENSE)
+[![Built in Rust](https://img.shields.io/badge/rust-single_binary-242428?style=flat-square&labelColor=0a0a0c)](#quick-start)
+[![Platforms](https://img.shields.io/badge/macOS_%7C_Linux-SSH_multi--host-242428?style=flat-square&labelColor=0a0a0c)](#features)
+[![Zero Electron](https://img.shields.io/badge/zero-electron-242428?style=flat-square&labelColor=0a0a0c)](#why-nucleonic)
+
+<br/>
+
+![Nucleonic Agent-First Workspace](assets/nucleonic-hero.svg)
+
+</div>
 
 ---
 
-## What Nucleonic adds
+## Why Nucleonic?
 
-- **Agent-first triage sidebar** — surfaces active, blocked, and waiting sessions at the top in `Now` / `Next` / `Later` lanes instead of burying them under workspace trees.
-- **Merged split-pane sessions** — split tabs appear as a single calm row carrying each provider glyph and the most urgent status.
-- **Sharp interactive setup screen (`nucleonic setup`)** — pure-black terminal wizard with a live sidebar preview, automatic detection of installed agent CLIs, backup-before-write config generation, and a ready-to-run `~/.local/bin/nucleonic` launcher.
-- **Calm, readable model badges** — crisp built-in Unicode provider glyphs (`◆` Claude, `◇` Codex, `✦` Antigravity / Gemini, `◈` OpenCode, `▸` Cursor) paired with spaced, subtly tinted model names (`◆ opus`, `◇ gpt-5.4`). Optional `NUCLEONIC_CUSTOM_ICONS=1` opt-in for custom icon fonts.
-- **Versatile, provider-agnostic usage panel & fullscreen telemetry** — renders any number of accounts and providers (including custom icons, tags, `#rrggbb` brand colours, 7-day pacing ticks, and live hover pacing readouts) from any command returning a simple JSON snapshot. Click the usage panel or press `Cmd+U` / `Alt+U` to open the calm, fullscreen Braille telemetry dashboard (`contrib/nucleonic-telemetry`) with token velocity curves, 7-day forecasts, activity heatmap, and ranked model usage.
-- **Omarchy-inspired machines & keyboard triage** — hairline-framed machines section with OS glyphs, active focus rail, and right-aligned status; right-click any local or remote session to **Rename**, **Re-title**, **Mark handled**, move across **Now / Next / Later**, or **Close session**. Instant `Cmd+K` fuzzy navigator, `Cmd+J` next-needs-me / bounce-back, `Cmd+\` zen sidebar toggle, and `Option+Up` / `Option+Down` cross-machine cycling.
+Running **one** coding agent in a terminal tab is easy. Running **8–12 agents in parallel** across Claude Code (multiple accounts), Codex, Gemini / Antigravity, OpenCode, and a remote Linux workstation turns normal multiplexers into chaos:
 
-All core [Herdr](https://herdr.dev) runtime capabilities remain available: detach without stopping work, local + remote SSH machines in one window, socket API & agent skill, plugins, and tmux-style prefix keys.
+- Finished agents lose their status the moment you glance at them.
+- Blocked approval prompts hide inside workspace trees while you're on another machine.
+- You burn through 5-hour and 7-day rate limits blindly until a session hits a wall.
+- Split panes fragment one task across multiple noisy rows.
+
+**Nucleonic** extends [Herdr](https://github.com/herdrdev/herdr) (Apache-2.0) into an opinionated, keyboard-first cockpit built specifically for high-concurrency agent workflows:
+
+| Capability | Plain Multiplexer / Stock Herdr | **Nucleonic** |
+|---|---|---|
+| **Session list** | Workspace trees; done state clears on focus | **`Now / Next / Later` triage inbox**, sticky `done` latches, `seen` & `background` states |
+| **Split tabs** | Separate row per pane | **Merged into one calm row** with every provider logo (`◆ opus¹ / ◇ gpt-6.2`) & most urgent status |
+| **Rate limits** | Check each CLI manually | **Sidebar usage cluster** with **7-day pacing ticks (`│`)**, hover pacing readouts, & scoped model ticks (`┃`) |
+| **Analytics** | None | **Fullscreen Braille Telemetry (`Cmd+U` / click usage)** — token velocity, hit-time forecasts, heatmap, model leaderboard |
+| **Collapsed mode** | Minimal workspace numbers | **7-col Omarchy Icon Dock Rail** (`Cmd+\` / `Cmd+B`) with brand logos, status dots, telemetry & machine toggles |
+| **Navigation** | Manual cycling | **1-chord inbox triage** — `Cmd+J` next needs me / bounce back, `Cmd+Shift+D` handled & auto-advance, `Cmd+1..9` direct jump |
+| **Onboarding** | Manual TOML editing | **`nucleonic setup`** pure-black interactive TUI with live preview & auto-CLI detection |
 
 ---
 
-## Quick start
+## Fullscreen Telemetry (`Cmd+U` or click `usage`)
 
-### 1. Build and install
+Know exactly how fast you're burning across every provider, account, and machine — without leaving your terminal.
+
+<div align="center">
+
+![Nucleonic Fullscreen Telemetry](assets/nucleonic-telemetry.svg)
+
+</div>
+
+- **7-Day Pacing Ticks (`│`)** — every weekly bar marks where *today* sits in the 7-day reset window. Bar left of `│` = under pace; bar past `│` = burning hot. Hover any sidebar usage row for an instant live readout (`│ 52% wk · 14% under (~73%)`).
+- **Per-Model Scoped Limits (`┃`)** — lavender tick overlays model-specific caps directly onto the account's row with zero extra vertical clutter.
+- **Fullscreen Braille Dashboard (`contrib/nucleonic-telemetry`)** — press `Cmd+U` (or click anywhere on the sidebar `usage` panel) for a borderless, pure-black 24-bit TrueColor dashboard: `24h / 7d / 30d / all` velocity curves, Monte Carlo hit-time forecasts, daily activity heatmap, and ranked model usage across Claude, Codex, and Antigravity / Gemini.
+
+---
+
+## Features
+
+### Inbox-Zero Triage for Agents
+- **`Now / Next / Later` lanes** keep active and waiting agents at the top while parked sessions collapse into compact 1-line rows.
+- **Sticky `done` tracking** — clicking a finished agent to read its output keeps its green tick until you reply, move on (`seen`), or mark it handled.
+- **1-chord sweep** — press `Cmd+J` to jump straight to the highest-priority `needs me` or `done` session across Mac and remote Linux hosts; press `Cmd+J` again when caught up to **bounce right back** to where you were working. Press `Cmd+Shift+D` to mark handled and auto-advance to the next session waiting on you.
+- **Merged split-pane sessions** — pair Claude with Codex or a test runner in a split tab; Nucleonic keeps them on one sidebar row carrying both provider logos and surfacing whichever pane needs you.
+
+### Pure-Black Omarchy Craft
+- **Calm colour hierarchy** — pure `#000000` canvas where colour belongs strictly to provider brands (`◆` Claude, `◇` Codex, `✦` Antigravity / Gemini, `◈` OpenCode, `▸` Cursor) and actionable signals (red = `needs me`, sage = `done`). Optional `NUCLEONIC_CUSTOM_ICONS=1` for custom PUA brand fonts.
+- **7-column Collapsed Icon Dock Rail** — collapse the sidebar (`Cmd+\`, `Cmd+B`, or `«`) into a sleek pure-black icon rail with full-width brand logos, status dots, active/blocked `▎` rails, telemetry trigger (`◔`), and compact machine indicators.
+- **Omarchy Machines Bar** — hairline-embedded `─ machines ─` header matching `─ usage ─`, OS glyphs, active focus rail, and right-aligned live status across local and SSH hosts.
+
+### Interactive Setup & Zero-Friction Helpers
+- **`nucleonic setup`** — pure-black terminal wizard with live sidebar preview, automatic agent CLI detection, timestamped backup-before-write config generation, and a ready-to-run `~/.local/bin/nucleonic` wrapper.
+- **Privacy-first session titling** — `contrib/nucleonic-name` runs **100% locally** using a fast heuristic extractor by default (opt in to `NUCLEONIC_NAME_LLM=1` for LLM titles).
+
+---
+
+## Quick Start
 
 Requires Rust (`cargo`) and **Zig 0.16+** (for the vendored `libghostty-vt` terminal parser).
 
@@ -49,9 +89,15 @@ cd nucleonic
 ./contrib/install.sh
 ```
 
-`install.sh` compiles the release binary into `~/.local/lib/nucleonic/herdr` (keeping the underlying binary and `~/.config/herdr` paths compatible with existing Herdr servers and CLI tooling), installs the optional helpers (`nucleonic-usage`, `nucleonic-titles`, `nucleonic-name`) into `~/.local/bin/`, and launches the interactive setup screen when run in a terminal.
+`install.sh` compiles the release binary into `~/.local/lib/nucleonic/herdr` (staying wire-compatible with existing Herdr servers and CLI tooling), installs the optional helpers (`nucleonic-usage`, `nucleonic-titles`, `nucleonic-name`, `nucleonic-telemetry`) into `~/.local/bin/`, and opens the interactive setup wizard.
 
-### 2. Run the setup wizard any time
+Launch anytime:
+
+```bash
+nucleonic
+```
+
+Re-run or inspect setup anytime:
 
 ```bash
 nucleonic setup                 # interactive pure-black TUI with live preview
@@ -59,39 +105,49 @@ nucleonic setup --defaults      # non-interactive recommended defaults
 nucleonic setup --print-config  # preview generated config.toml on stdout
 ```
 
-Existing `~/.config/herdr/config.toml` and `~/.local/bin/nucleonic` files are backed up with unique timestamped filenames before writing. Running `nucleonic setup` without a terminal exits cleanly unless `--defaults` or `--print-config` is explicitly passed.
+---
 
-### 3. Launch Nucleonic
+## Keyboard Velocity
 
-```bash
-nucleonic
-```
+Designed for Ghostty / modern Kitty-protocol terminals (macOS `Cmd` bindings map cleanly to `Alt` sequences in `config.toml`):
+
+| Shortcut | Action |
+|---|---|
+| `Cmd+J` / `Alt+J` | Jump to top `needs me` / `done` session — press again to bounce back |
+| `Cmd+Shift+D` / `Alt+Shift+D` | Mark focused session handled & auto-advance |
+| `Cmd+Shift+L` / `Alt+Shift+L` | Move to / toggle `Later` lane |
+| `Cmd+Shift+U` / `Alt+Shift+U` | Move to / toggle `Next` lane |
+| `Cmd+1..9` / `Alt+1..9` | Direct jump to visible sidebar slot `1`–`9` |
+| `Cmd+↑/↓` / `Alt+↑/↓` | Walk triaged sessions across all machines |
+| `Cmd+K` / `Alt+K` | Fuzzy session navigator across all hosts |
+| `Cmd+\` or `Cmd+B` | Toggle 7-col Omarchy Icon Dock Rail |
+| `Cmd+U` / `Alt+U` | Open fullscreen Braille Telemetry dashboard (or click `usage`) |
+| `Cmd+N` / `Alt+N` | Open session launcher popup |
+
+All upstream prefix keybindings (`Ctrl+Space` or `Ctrl+B`), copy mode, pane splits, detach/reattach, SSH machines, and plugin APIs work out of the box.
 
 ---
 
-## Versatile usage panel
+## Provider-Agnostic Usage Protocol
 
-Set `NUCLEONIC_USAGE_COMMAND` (or `HERDR_USAGE_COMMAND`) to any executable that prints JSON to stdout. The `nucleonic` wrapper created by `nucleonic setup` automatically wires `~/.local/bin/nucleonic-usage` when present.
+Point `NUCLEONIC_USAGE_COMMAND` (or `HERDR_USAGE_COMMAND`) to any executable that writes JSON to stdout.
 
-### Built-in sources (`contrib/nucleonic-usage`)
-
+### Built-in collectors (`contrib/nucleonic-usage`)
 1. **Codex CLI** — queried automatically via local `codex app-server` (`account/rateLimits/read`).
-2. **Claude Code** — add Claude Code's documented `statusLine` hook to `~/.claude/settings.json`:
+2. **Claude Code** — add Claude Code's documented `statusLine` hook to `~/.claude/settings.json` (pass a short account tag like `1` / `2` for multi-account setups):
    ```json
    {
      "statusLine": {
        "type": "command",
-       "command": "nucleonic-usage --claude-status"
+       "command": "nucleonic-usage --claude-status 1"
      }
    }
    ```
-   - Using an existing `statusLine` script? Chain them (POSIX `/bin/sh`-safe) so your status line stays intact:
-     ```json
-     "command": "sh -c 'in=$(cat); printf \"%s\" \"$in\" | nucleonic-usage --claude-status; printf \"%s\" \"$in\" | /path/to/your-statusline'"
-     ```
-   - Or set `NUCLEONIC_STATUSLINE_ECHO=1` to echo compact percentages directly.
-   - Using multiple Claude accounts? Pass a short tag per profile: `nucleonic-usage --claude-status 1`, `nucleonic-usage --claude-status 2`.
-3. **Any other provider (drop-in JSON)** — write any `*.json` file to `~/.cache/nucleonic/usage.d/` (or generate an example with `nucleonic-usage --sample cursor`):
+   Already using a custom status line? Chain them cleanly:
+   ```json
+   "command": "sh -c 'in=$(cat); printf \"%s\" \"$in\" | nucleonic-usage --claude-status 1; printf \"%s\" \"$in\" | /path/to/your-statusline'"
+   ```
+3. **Any other provider (drop-in JSON)** — write any `*.json` file to `~/.cache/nucleonic/usage.d/` (or generate an example via `nucleonic-usage --sample cursor`):
    ```json
    {
      "provider": "cursor",
@@ -106,9 +162,8 @@ Set `NUCLEONIC_USAGE_COMMAND` (or `HERDR_USAGE_COMMAND`) to any executable that 
    }
    ```
 
-### Full usage JSON schema
-
-Any custom collector script can output:
+<details>
+<summary>Full collector JSON schema &amp; environment variables</summary>
 
 ```json
 {
@@ -129,31 +184,13 @@ Any custom collector script can output:
 }
 ```
 
-- `provider`: `"claude"`, `"codex"`, `"antigravity"`, `"gemini"`, `"opencode"`, `"cursor"`, or any custom name.
-- `tag` *(optional)*: 1-character account suffix rendered beside the icon (e.g. `"1"`, `"2"`, `"w"`).
-- `icon` *(optional)*: overrides the default Unicode provider glyph.
-- `color` *(optional)*: `#rrggbb` hex override for the provider glyph colour.
-- `windows`: array of usage windows (`minutes`, `used_percent` `0..100`, optional epoch `resets_at`).
-
----
-
-## Optional session titles & model badges
-
-To populate clean 2–4 word task titles and model badges automatically in the sidebar:
-
-```bash
-nucleonic-titles        # polls local snapshot & publishes pane metadata tokens
-nucleonic-titles --once # single pass
-```
-
-By default, `nucleonic-name` runs **100% locally** using a fast heuristic extractor and sends nothing to external models. To opt in to LLM-generated titles via `claude -p --model haiku` (which sends short excerpts of local Claude/Codex prompts to Anthropic through the Claude CLI), set `NUCLEONIC_NAME_LLM=1`.
-
-Environment variables:
-- `NUCLEONIC_AGENT_FIRST_SIDEBAR=1` — enable the agent-first triage sidebar.
+- `NUCLEONIC_AGENT_FIRST_SIDEBAR=1` — enable the agent-first triage sidebar, icon dock rail, and Omarchy machines bar.
 - `NUCLEONIC_USAGE_COMMAND=/path/to/collector` — command producing usage snapshot JSON.
 - `NUCLEONIC_USAGE_PROVIDERS=claude,codex` — optional comma-separated provider allowlist for `nucleonic-usage`.
-- `NUCLEONIC_CUSTOM_ICONS=1` — opt into Private Use Area glyphs if using a custom icon font.
-- `NUCLEONIC_NAME_LLM=1` — opt in to LLM session titling in `nucleonic-name` (default: `0`, local heuristic only).
+- `NUCLEONIC_CUSTOM_ICONS=1` — opt into Private Use Area brand glyphs if using a custom icon font.
+- `NUCLEONIC_NAME_LLM=1` — opt in to LLM session titling in `nucleonic-name` (default: `0`, 100% local heuristic).
+
+</details>
 
 ---
 
@@ -164,14 +201,12 @@ cargo build --release
 cargo test
 ```
 
-See [`contrib/config.example.toml`](./contrib/config.example.toml) for a standalone pure-black configuration example.
+See [`contrib/config.example.toml`](./contrib/config.example.toml) for a standalone pure-black Omarchy configuration.
 
 ---
 
-## Modifications & License
+## License & Upstream Attribution
 
-Nucleonic is a modified derivative of [**Herdr**](https://github.com/herdrdev/herdr) (based on `v0.9.5`), licensed under the [Apache License 2.0](LICENSE).
+Nucleonic is an independent, Apache-2.0-licensed derivative fork of [**Herdr**](https://github.com/herdrdev/herdr) (based on `v0.9.5`). It is not affiliated with or endorsed by Herdr, Anthropic, OpenAI, Google, or Cursor.
 
-Per Apache-2.0 §4(b), a summary of modified and added files is documented in [`NOTICE`](./NOTICE). Key changes include the opt-in agent-first sidebar (`src/client/shell/`), interactive setup wizard (`src/cli/setup.rs`), extensible usage panel (`src/client/shell/usage.rs`), and optional `contrib/` helpers.
-
-All upstream Herdr code remains copyright of the Herdr authors and contributors; see [LICENSE](LICENSE) and [SPONSORS.md](SPONSORS.md).
+Per Apache-2.0 §4(b), modified and added files are documented in [`NOTICE`](./NOTICE). All upstream Herdr code remains copyright of the Herdr authors and contributors; see [`LICENSE`](./LICENSE) and [`SPONSORS.md`](./SPONSORS.md).
