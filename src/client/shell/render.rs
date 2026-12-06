@@ -304,6 +304,9 @@ pub(super) fn render_shell(
                 layout.sidebar,
                 snapshot,
                 config,
+                state.triage,
+                state.usage,
+                state.hovered_agent.map(|(_, p)| p.as_str()),
                 state
                     .selected_workspace_id
                     .map(|target| target.workspace_id.as_str()),

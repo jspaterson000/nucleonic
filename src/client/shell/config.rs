@@ -407,7 +407,13 @@ impl ClientShellConfig {
 
         let sidebar_width = if sidebar_collapsed {
             match self.sidebar_collapsed_mode {
-                SidebarCollapsedModeConfig::Compact => 4,
+                SidebarCollapsedModeConfig::Compact => {
+                    if self.agent_first_sidebar {
+                        7
+                    } else {
+                        4
+                    }
+                }
                 SidebarCollapsedModeConfig::Hidden => 0,
             }
         } else {

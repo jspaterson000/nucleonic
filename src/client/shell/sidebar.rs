@@ -64,14 +64,31 @@ pub(in crate::client::shell) fn collapsed_sidebar_sections(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn render_collapsed_sidebar(
     buffer: &mut Buffer,
     area: Rect,
     snapshot: &ClientShellSnapshot,
     config: &ClientShellConfig,
+    triage: &super::triage::TriageState,
+    usage: &super::usage::Usage,
+    hovered_pane: Option<&str>,
     selected_workspace_id: Option<&str>,
     hits: &mut ShellHitMap,
 ) {
+    if config.agent_first_sidebar {
+        render_agent_first_collapsed_single(
+            buffer,
+            area,
+            snapshot,
+            config,
+            triage,
+            usage,
+            hovered_pane,
+            hits,
+        );
+        return;
+    }
     let palette = &config.palette;
     let selection_background = workspace_selection_background(palette);
     let active_background = workspace_active_background(palette, selected_workspace_id.is_some());
@@ -214,6 +231,174 @@ pub(crate) fn render_collapsed_sidebar(
         } else {
             Style::default().fg(palette.overlay0)
         },
+    );
+}
+
+/// Single-machine Omarchy 7-col collapsed icon dock rail (matches multi-machine collapsed rail).
+#[allow(clippy::too_many_arguments)]
+fn render_agent_first_collapsed_single(
+    buffer: &mut Buffer,
+    area: Rect,
+    snapshot: &ClientShellSnapshot,
+    config: &ClientShellConfig,
+    triage: &super::triage::TriageState,
+    usage: &super::usage::Usage,
+    hovered_pane: Option<&str>,
+    hits: &mut ShellHitMap,
+) {
+    use crate::api::schema::AgentStatus;
+    let palette = &config.palette;
+    render_sidebar_background(buffer, area, palette);
+    let content = Rect::new(area.x, area.y, area.width.saturating_sub(1), area.height);
+    if content.is_empty() {
+        return;
+    }
+
+    let has_usage = usage.enabled;
+    let dock_h = (1 + u16::from(has_usage) + 3).min(content.height);
+    let agents_h = content.height.saturating_sub(dock_h);
+    let mut rows =
+        super::super::agent_sidebar::agent_rows(snapshot, config, None, &ClientEndpointId::Local, triage);
+    if config.agent_panel_sort == crate::config::AgentPanelSortConfig::Priority {
+        rows.sort_by_key(|row| {
+            (
+                row.lane,
+                super::triage::TriageState::status_group(row.status, row.seen, row.background),
+                std::cmp::Reverse(super::triage::TriageState::lane_priority(
+                    row.status,
+                    row.manual_status,
+                )),
+            )
+        });
+    }
+    let top_y = content.y.saturating_add(u16::from(agents_h > 2));
+    let avail = content.y.saturating_add(agents_h).saturating_sub(top_y) as usize;
+    let step: u16 = if rows.len().saturating_mul(2) <= avail { 2 } else { 1 };
+    let mut y = top_y;
+    for row in rows {
+        if y >= content.y.saturating_add(agents_h) {
+            break;
+        }
+        let rect = Rect::new(content.x, y, content.width, 1);
+        let hovered = hovered_pane == Some(row.pane_id.as_str());
+        let row_bg = if row.focused {
+            Some(palette.active_row_bg)
+        } else if hovered {
+            Some(ratatui::style::Color::Rgb(14, 14, 16))
+        } else {
+            None
+        };
+        if let Some(bg) = row_bg {
+            buffer.set_style(rect, Style::default().bg(bg));
+        }
+        let with_bg = |style: Style| match row_bg {
+            Some(bg) => style.bg(bg),
+            None => style,
+        };
+        if row.status == AgentStatus::Blocked {
+            put_text(
+                buffer,
+                rect.x,
+                y,
+                1,
+                "▎",
+                with_bg(Style::default().fg(palette.red).add_modifier(Modifier::BOLD)),
+            );
+        } else if row.focused {
+            put_text(
+                buffer,
+                rect.x,
+                y,
+                1,
+                "▎",
+                with_bg(Style::default().fg(palette.accent)),
+            );
+        }
+        let (logo_glyph, logo_color) = row
+            .agent_icons
+            .first()
+            .map(|ic| (ic.glyph.as_str(), ic.color))
+            .unwrap_or(("◇", palette.subtext0));
+        put_text(
+            buffer,
+            rect.x + 2,
+            y,
+            1,
+            logo_glyph,
+            with_bg(Style::default().fg(logo_color)),
+        );
+        if rect.width >= 5 {
+            let (st_glyph, st_color) = if row.seen {
+                ("✓", palette.subtext0)
+            } else if row.background {
+                ("◌", palette.overlay0)
+            } else if row.status == AgentStatus::Idle {
+                ("·", palette.surface1)
+            } else {
+                (
+                    status_icon(row.status, config.status_indicators),
+                    status_color(row.status, palette),
+                )
+            };
+            put_text(
+                buffer,
+                rect.x + 4,
+                y,
+                1,
+                st_glyph,
+                with_bg(Style::default().fg(st_color)),
+            );
+        }
+        hits.agents.push((rect, row.pane_id));
+        y = y.saturating_add(step);
+    }
+
+    let dock_y = content.y.saturating_add(agents_h);
+    if dock_y >= content.bottom() {
+        return;
+    }
+    put_text(
+        buffer,
+        content.x,
+        dock_y,
+        content.width,
+        &"─".repeat(content.width as usize),
+        Style::default().fg(palette.surface_dim),
+    );
+    let mut dy = dock_y.saturating_add(1);
+    if has_usage && dy < content.bottom().saturating_sub(2) {
+        hits.usage_panel = Rect::new(content.x, dy, content.width, 1);
+        put_text(
+            buffer,
+            content.x.saturating_add(2),
+            dy,
+            2,
+            "◔",
+            Style::default().fg(palette.overlay0),
+        );
+        dy = dy.saturating_add(1);
+    }
+    let expand_y = content.bottom().saturating_sub(1);
+    if config.mouse_capture && expand_y > dy {
+        let plus_y = expand_y.saturating_sub(1);
+        hits.new_workspace = Rect::new(content.x, plus_y, content.width, 1);
+        put_text(
+            buffer,
+            content.x.saturating_add(content.width / 2),
+            plus_y,
+            1,
+            "+",
+            Style::default().fg(palette.overlay0),
+        );
+    }
+    hits.sidebar_toggle = Rect::new(content.x, expand_y, content.width, 1);
+    put_text(
+        buffer,
+        content.x.saturating_add(content.width / 2),
+        expand_y,
+        1,
+        "»",
+        Style::default().fg(palette.overlay0),
     );
 }
 

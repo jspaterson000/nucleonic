@@ -19,6 +19,10 @@ pub(super) fn render_collapsed(
     state: &mut ShellRenderState<'_>,
     hits: &mut ShellHitMap,
 ) {
+    if config.agent_first_sidebar {
+        render_agent_first_collapsed(buffer, area, config, state, hits);
+        return;
+    }
     let palette = &config.palette;
     super::render::render_sidebar_background(buffer, area, palette);
     let (workspace_area, divider_y, detail_area) =
@@ -236,6 +240,183 @@ pub(super) fn render_collapsed(
     );
 }
 
+/// Omarchy-style 7-col collapsed icon dock rail (6 content cols + right hairline):
+/// Top: brand-coloured provider logos + status glyphs with active/blocked `▎` rail.
+/// Bottom: hairline, optional telemetry trigger (`◔`), compact machine dots (` ●` / ` ●`),
+/// `+` launcher, and `»` expand control.
+fn render_agent_first_collapsed(
+    buffer: &mut Buffer,
+    area: Rect,
+    config: &ClientShellConfig,
+    state: &mut ShellRenderState<'_>,
+    hits: &mut ShellHitMap,
+) {
+    let palette = &config.palette;
+    super::render::render_sidebar_background(buffer, area, palette);
+    let content = Rect::new(area.x, area.y, area.width.saturating_sub(1), area.height);
+    if content.is_empty() {
+        return;
+    }
+
+    let machine_count = state.endpoints.len().min(3) as u16;
+    let has_usage = state.usage.enabled;
+    // Bottom dock: hairline(1) + [telemetry(1)] + machines(N) + air(1) + '+'(1) + '»'(1)
+    let dock_h = (1 + u16::from(has_usage) + machine_count + 3).min(content.height);
+    let agents_h = content.height.saturating_sub(dock_h);
+    let agents_area = Rect::new(content.x, content.y, content.width, agents_h);
+    super::endpoint_agents::render_collapsed_icon_rail(
+        buffer,
+        agents_area,
+        state.endpoints,
+        state.active_endpoint_id,
+        config,
+        state.triage,
+        state.hovered_agent,
+        hits,
+    );
+
+    let dock_y = content.y.saturating_add(agents_h);
+    if dock_y >= content.bottom() {
+        return;
+    }
+    // Hairline divider
+    put_text(
+        buffer,
+        content.x,
+        dock_y,
+        content.width,
+        &"─".repeat(content.width as usize),
+        Style::default().fg(palette.surface_dim),
+    );
+
+    let mut y = dock_y.saturating_add(1);
+    // Optional telemetry button (click opens fullscreen Telemetry)
+    if has_usage && y < content.bottom().saturating_sub(2) {
+        let urect = Rect::new(content.x, y, content.width, 1);
+        hits.usage_panel = urect;
+        put_text(
+            buffer,
+            content.x.saturating_add(2),
+            y,
+            2,
+            "◔",
+            Style::default().fg(palette.overlay0),
+        );
+        y = y.saturating_add(1);
+    }
+
+    // Compact machine indicators: `▎  ●` / `   ●`
+    for endpoint in state.endpoints.iter().take(machine_count as usize) {
+        if y >= content.bottom().saturating_sub(2) {
+            break;
+        }
+        let rect = Rect::new(content.x, y, content.width, 1);
+        let active = &endpoint.endpoint_id == state.active_endpoint_id;
+        let hovered = state
+            .hovered_machine
+            .is_some_and(|id| id == &endpoint.endpoint_id);
+        let row_bg = if active && state.endpoints.len() > 1 {
+            Some(palette.active_row_bg)
+        } else if hovered {
+            Some(ratatui::style::Color::Rgb(14, 14, 16))
+        } else {
+            None
+        };
+        if let Some(bg) = row_bg {
+            buffer.set_style(rect, Style::default().bg(bg));
+        }
+        let with_bg = |style: Style| match row_bg {
+            Some(bg) => style.bg(bg),
+            None => style,
+        };
+        if active && state.endpoints.len() > 1 {
+            put_text(
+                buffer,
+                rect.x,
+                y,
+                1,
+                "▎",
+                with_bg(Style::default().fg(palette.accent)),
+            );
+        }
+        let status = if endpoint.endpoint_id.is_local() {
+            ClientEndpointStatus::Online
+        } else {
+            endpoint.status
+        };
+        let (glyph, _, color) = endpoint_status_presentation(status, palette);
+        let auth_needed = state.machine_diagnostics.required_for(endpoint);
+        let name = machine_name(endpoint);
+        let os_glyph = if name.eq_ignore_ascii_case("mac")
+            || (endpoint.endpoint_id.is_local() && cfg!(target_os = "macos"))
+        {
+            "\u{f179}"
+        } else {
+            "\u{e712}"
+        };
+        let icon_fg = if status != ClientEndpointStatus::Online {
+            palette.overlay0
+        } else if active {
+            palette.text
+        } else {
+            palette.subtext0
+        };
+        put_text(
+            buffer,
+            rect.x.saturating_add(2),
+            y,
+            1,
+            os_glyph,
+            with_bg(Style::default().fg(icon_fg)),
+        );
+        if rect.width >= 5 {
+            let dot_color = if auth_needed { palette.red } else { color };
+            put_text(
+                buffer,
+                rect.x.saturating_add(4),
+                y,
+                1,
+                glyph,
+                with_bg(Style::default().fg(dot_color)),
+            );
+        }
+        hits.machines.push(MachineHit {
+            rect,
+            status_badge: Rect::default(),
+            collapse_toggle: Rect::default(),
+            endpoint_id: endpoint.endpoint_id.clone(),
+        });
+        y = y.saturating_add(1);
+    }
+
+    // Bottom controls: `+` launcher and `»` expand button
+    let expand_y = content.bottom().saturating_sub(1);
+    if config.mouse_capture && expand_y > dock_y + 1 {
+        let plus_y = expand_y.saturating_sub(1);
+        if plus_y >= y {
+            let plus_rect = Rect::new(content.x, plus_y, content.width, 1);
+            hits.new_workspace = plus_rect;
+            put_text(
+                buffer,
+                content.x.saturating_add(content.width / 2),
+                plus_y,
+                1,
+                "+",
+                Style::default().fg(palette.overlay0),
+            );
+        }
+    }
+    hits.sidebar_toggle = Rect::new(content.x, expand_y, content.width, 1);
+    put_text(
+        buffer,
+        content.x.saturating_add(content.width / 2),
+        expand_y,
+        1,
+        "»",
+        Style::default().fg(palette.overlay0),
+    );
+}
+
 pub(super) fn render_expanded(
     buffer: &mut Buffer,
     area: Rect,
@@ -270,10 +451,14 @@ pub(super) fn render_expanded(
         config.agent_first_sidebar,
     );
     if config.agent_first_sidebar {
+        // Leave 1 blank breathing row above the machines hairline so it never squishes against usage.
+        let rule_y = workspace_area
+            .y
+            .saturating_add(u16::from(workspace_area.height >= 6));
         put_text(
             buffer,
             workspace_area.x,
-            workspace_area.y,
+            rule_y,
             workspace_area.width,
             &"─".repeat(workspace_area.width as usize),
             Style::default().fg(palette.surface_dim),
@@ -281,7 +466,7 @@ pub(super) fn render_expanded(
         put_text(
             buffer,
             workspace_area.x.saturating_add(1),
-            workspace_area.y,
+            rule_y,
             workspace_area.width.saturating_sub(1),
             " machines ",
             Style::default().fg(palette.overlay0),
@@ -733,11 +918,12 @@ fn render_machine_summaries(
     hits: &mut ShellHitMap,
 ) {
     let palette = &config.palette;
+    let top_offset: u16 = if area.height >= 6 { 2 } else { 1 };
     let body = Rect::new(
         area.x,
-        area.y.saturating_add(1),
+        area.y.saturating_add(top_offset),
         area.width,
-        area.height.saturating_sub(2),
+        area.height.saturating_sub(top_offset + 1),
     );
     hits.workspace_body = body;
     for (index, endpoint) in state.endpoints.iter().enumerate() {

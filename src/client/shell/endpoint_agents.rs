@@ -2,6 +2,120 @@ use super::render::put_text;
 use super::triage::TriageState;
 use super::*;
 
+/// Sleek Omarchy collapsed icon dock rail for agent-first mode (6 content cols):
+/// `[▎ rail][air][brand logo + space][status dot]` with breathing gap when space permits.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn render_collapsed_icon_rail(
+    buffer: &mut Buffer,
+    area: Rect,
+    endpoints: &[ClientShellEndpoint],
+    active_endpoint_id: &ClientEndpointId,
+    config: &ClientShellConfig,
+    triage: &TriageState,
+    hovered_agent: Option<&(ClientEndpointId, String)>,
+    hits: &mut ShellHitMap,
+) {
+    use crate::api::schema::AgentStatus;
+    if area.height == 0 || area.width < 4 {
+        return;
+    }
+    let palette = &config.palette;
+    let rows = agent_rows(endpoints, active_endpoint_id, config, triage);
+    let top_y = area.y.saturating_add(u16::from(area.height > 2));
+    let avail = area.bottom().saturating_sub(top_y) as usize;
+    let step: u16 = if rows.len().saturating_mul(2) <= avail { 2 } else { 1 };
+    let mut y = top_y;
+    for row in rows {
+        if y >= area.bottom() {
+            break;
+        }
+        let rect = Rect::new(area.x, y, area.width, 1);
+        let hovered = hovered_agent
+            .is_some_and(|(ep, pane)| ep == &row.endpoint_id && pane == &row.agent.pane_id);
+        let row_bg = if row.agent.focused {
+            Some(palette.active_row_bg)
+        } else if hovered {
+            Some(ratatui::style::Color::Rgb(14, 14, 16))
+        } else {
+            None
+        };
+        if let Some(bg) = row_bg {
+            buffer.set_style(rect, Style::default().bg(bg));
+        }
+        let with_bg = |style: Style| match row_bg {
+            Some(bg) => style.bg(bg),
+            None => style,
+        };
+
+        // Left focus / blocked rail
+        if row.agent.status == AgentStatus::Blocked {
+            put_text(
+                buffer,
+                rect.x,
+                y,
+                1,
+                "▎",
+                with_bg(Style::default().fg(palette.red).add_modifier(Modifier::BOLD)),
+            );
+        } else if row.agent.focused {
+            put_text(
+                buffer,
+                rect.x,
+                y,
+                1,
+                "▎",
+                with_bg(Style::default().fg(palette.accent)),
+            );
+        }
+
+        // Brand-coloured provider logo (followed by a space so Ghostty renders PUA full-width)
+        let (logo_glyph, logo_color) = row
+            .agent
+            .agent_icons
+            .first()
+            .map(|ic| (ic.glyph.as_str(), ic.color))
+            .unwrap_or(("◇", palette.subtext0));
+        let logo_style = if row.stale {
+            Style::default()
+                .fg(palette.overlay0)
+                .add_modifier(Modifier::DIM)
+        } else {
+            Style::default().fg(logo_color)
+        };
+        put_text(buffer, rect.x + 2, y, 1, logo_glyph, with_bg(logo_style));
+
+        // Crisp status dot at column +4 (leaves col +3 blank for full-width PUA logo)
+        if rect.width >= 5 {
+            let (st_glyph, st_color) = if row.stale {
+                ("·", palette.overlay0)
+            } else if row.agent.seen {
+                ("✓", palette.subtext0)
+            } else if row.agent.background {
+                ("◌", palette.overlay0)
+            } else if row.agent.status == AgentStatus::Idle {
+                ("·", palette.surface1)
+            } else {
+                (
+                    status_icon(row.agent.status, config.status_indicators),
+                    status_color(row.agent.status, palette),
+                )
+            };
+            put_text(
+                buffer,
+                rect.x + 4,
+                y,
+                1,
+                st_glyph,
+                with_bg(Style::default().fg(st_color)),
+            );
+        }
+
+        hits.endpoint_agents
+            .push((rect, row.endpoint_id, row.agent.pane_id));
+        y = y.saturating_add(step);
+    }
+}
+
 pub(super) fn render_collapsed(
     buffer: &mut Buffer,
     area: Rect,
