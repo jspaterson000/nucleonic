@@ -1,9 +1,16 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 600" width="1120" height="600" role="img" aria-label="Nucleonic fullscreen telemetry dashboard showing token velocity, 7-day forecasts, activity heatmap, and ranked model usage">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 716" width="1280" height="716" role="img" aria-label="Nucleonic fullscreen telemetry dashboard showing provider-tinted stacked Braille token velocity, 7-day quota forecasts, week rhythm matrix, and ranked model usage">
   <defs>
-    <linearGradient id="areaGrad" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#98bf86" stop-opacity="0.72"/>
-      <stop offset="55%" stop-color="#98bf86" stop-opacity="0.28"/>
-      <stop offset="100%" stop-color="#1e2a20" stop-opacity="0.06"/>
+    <linearGradient id="claudeGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#da7756" stop-opacity="0.88"/>
+      <stop offset="100%" stop-color="#da7756" stop-opacity="0.22"/>
+    </linearGradient>
+    <linearGradient id="geminiGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#5c9eff" stop-opacity="0.88"/>
+      <stop offset="100%" stop-color="#5c9eff" stop-opacity="0.34"/>
+    </linearGradient>
+    <linearGradient id="codexGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ececea" stop-opacity="0.92"/>
+      <stop offset="100%" stop-color="#c8c8c6" stop-opacity="0.42"/>
     </linearGradient>
     <style>
       .mono { font-family: "JetBrains Mono", "SF Mono", ui-monospace, Menlo, Consolas, monospace; }
@@ -11,161 +18,218 @@
       .t11 { font-size: 11px; }
       .t12 { font-size: 12px; }
       .t13 { font-size: 13px; }
-      .t22 { font-size: 22px; }
+      .t24 { font-size: 24px; }
     </style>
   </defs>
 
-  <!-- Pure black frameless canvas -->
-  <rect x="0" y="0" width="1120" height="600" rx="14" fill="#000000" stroke="#242428" stroke-width="1.5"/>
+  <!-- Pure obsidian frameless canvas -->
+  <rect x="0" y="0" width="1280" height="716" rx="14" fill="#000000" stroke="#222226" stroke-width="1.2"/>
 
   <!-- Minimal top bar -->
-  <text x="40" y="42" class="mono b t13" fill="#ececea">telemetry</text>
-  <text x="128" y="42" class="mono t12" fill="#48484e">·</text>
-  <text x="150" y="42" class="mono t12" fill="#5c5c62">24h</text>
-  <text x="194" y="42" class="mono b t12" fill="#ececea">7d</text>
-  <text x="232" y="42" class="mono t12" fill="#5c5c62">30d</text>
-  <text x="276" y="42" class="mono t12" fill="#5c5c62">all</text>
-  <text x="1080" y="42" text-anchor="end" class="mono t11" fill="#5c5c62">esc back</text>
+  <text x="44" y="44" class="mono b t13" fill="#ececea">telemetry</text>
+  <text x="132" y="44" class="mono t12" fill="#48484e">·</text>
+  <text x="156" y="44" class="mono t12" fill="#5c5c62">24h</text>
+  <text x="202" y="44" class="mono b t12" fill="#ececea">7d</text>
+  <text x="242" y="44" class="mono t12" fill="#5c5c62">30d</text>
+  <text x="288" y="44" class="mono t12" fill="#5c5c62">all</text>
+  <text x="1236" y="44" text-anchor="end" class="mono t11" fill="#5c5c62">esc back</text>
 
   <!-- 4 Airy Hero KPIs -->
-  <text x="40" y="92" class="mono b t22" fill="#ececea">35.5M</text>
-  <text x="40" y="112" class="mono t11" fill="#7c7c82">today</text>
+  <text x="44" y="96" class="mono b t24" fill="#ececea">93.9M</text>
+  <text x="44" y="116" class="mono t11" fill="#7c7c82">today</text>
 
-  <text x="300" y="92" class="mono b t22" fill="#ececea">221.8M</text>
-  <text x="300" y="112" class="mono t11" fill="#7c7c82">7d tokens</text>
+  <text x="342" y="96" class="mono b t24" fill="#ececea">421.0M</text>
+  <text x="342" y="116" class="mono t11" fill="#7c7c82">7d tokens</text>
 
-  <text x="560" y="92" class="mono b t22" fill="#ececea">62d</text>
-  <text x="560" y="112" class="mono t11" fill="#7c7c82">active streak</text>
+  <text x="640" y="96" class="mono b t24" fill="#ececea">62d</text>
+  <text x="640" y="116" class="mono t11" fill="#7c7c82">active streak</text>
 
-  <text x="820" y="92" class="mono b t22" fill="#ececea">1.52B</text>
-  <text x="820" y="112" class="mono t11" fill="#7c7c82">all time</text>
+  <text x="938" y="96" class="mono b t24" fill="#ececea">1.50B</text>
+  <text x="938" y="116" class="mono t11" fill="#7c7c82">all time</text>
 
-  <!-- Velocity Section Rule -->
-  <text x="40" y="148" class="mono t12" fill="#a8a8a6">velocity</text>
-  <line x1="108" y1="144" x2="880" y2="144" stroke="#222226" stroke-width="1"/>
-  <text x="1080" y="148" text-anchor="end" class="mono t11" fill="#7c7c82">peak 7.30M/hr  ·  avg 1.63M/hr</text>
+  <!-- Velocity Section Rule with provider brand legend -->
+  <text x="44" y="154" class="mono t12" fill="#a8a8a6">velocity</text>
+  <line x1="112" y1="150" x2="884" y2="150" stroke="#222226" stroke-width="1"/>
+  <text x="1236" y="154" text-anchor="end" class="mono t11" fill="#7c7c82">
+    <tspan fill="#da7756">◆</tspan> claude   <tspan fill="#5c9eff">✦</tspan> gemini   <tspan fill="#e8e8e6">◇</tspan> codex   <tspan fill="#48484e">·</tspan>   peak 14.5M/hr
+  </text>
 
   <!-- Y axis -->
-  <text x="84" y="176" text-anchor="end" class="mono t11" fill="#4e4e54">7.3M</text>
-  <text x="84" y="226" text-anchor="end" class="mono t11" fill="#4e4e54">3.6M</text>
-  <text x="84" y="276" text-anchor="end" class="mono t11" fill="#4e4e54">0</text>
+  <text x="92" y="186" text-anchor="end" class="mono t11" fill="#4e4e54">14.5M</text>
+  <text x="92" y="242" text-anchor="end" class="mono t11" fill="#4e4e54">7.2M</text>
+  <text x="92" y="298" text-anchor="end" class="mono t11" fill="#4e4e54">0</text>
 
-  <!-- Subtle horizontal baseline -->
-  <line x1="96" y1="274" x2="1080" y2="274" stroke="#1e1e22" stroke-width="1"/>
+  <!-- Baseline -->
+  <line x1="104" y1="296" x2="1236" y2="296" stroke="#1e1e22" stroke-width="1"/>
 
-  <!-- Silky area velocity curve -->
-  <path d="M 96 274 L 96 250 C 122 230, 146 196, 174 228 C 202 260, 232 254, 260 222 C 288 190, 314 202, 342 238 C 370 264, 412 266, 444 252 C 476 238, 504 208, 536 226 C 568 244, 600 262, 636 244 C 672 226, 704 218, 738 250 C 772 268, 804 268, 836 226 C 868 184, 886 164, 906 184 C 926 204, 954 256, 984 236 C 1014 216, 1044 176, 1080 198 L 1080 274 Z" fill="url(#areaGrad)"/>
-  <path d="M 96 250 C 122 230, 146 196, 174 228 C 202 260, 232 254, 260 222 C 288 190, 314 202, 342 238 C 370 264, 412 266, 444 252 C 476 238, 504 208, 536 226 C 568 244, 600 262, 636 244 C 672 226, 704 218, 738 250 C 772 268, 804 268, 836 226 C 868 184, 886 164, 906 184 C 926 204, 954 256, 984 236 C 1014 216, 1044 176, 1080 198" fill="none" stroke="#b8d9a8" stroke-width="2" stroke-linecap="round"/>
+  <!-- Stacked multi-provider velocity curve: Codex (top ivory), Gemini (mid blue), Claude (bottom coral) -->
+  <!-- Total (Codex cap layer) -->
+  <path d="M 104 296 L 104 274 C 138 258, 170 232, 206 254 C 242 276, 278 270, 314 242 C 350 214, 382 224, 418 256 C 454 282, 500 284, 540 264 C 580 244, 616 208, 654 226 C 692 244, 730 274, 772 252 C 814 230, 854 218, 896 254 C 938 278, 974 268, 1012 210 C 1044 166, 1068 172, 1094 214 C 1122 258, 1152 246, 1184 204 C 1206 178, 1222 184, 1236 196 L 1236 296 Z" fill="url(#codexGrad)"/>
+  <!-- Gemini + Claude layer -->
+  <path d="M 104 296 L 104 278 C 138 264, 170 242, 206 260 C 242 280, 278 274, 314 250 C 350 228, 382 238, 418 262 C 454 286, 500 286, 540 270 C 580 252, 616 218, 654 236 C 692 254, 730 278, 772 258 C 814 238, 854 228, 896 260 C 938 282, 974 274, 1012 224 C 1044 184, 1068 190, 1094 228 C 1122 264, 1152 254, 1184 214 C 1206 190, 1222 196, 1236 208 L 1236 296 Z" fill="url(#geminiGrad)"/>
+  <!-- Claude base layer -->
+  <path d="M 104 296 L 104 282 C 138 272, 170 256, 206 268 C 242 284, 278 280, 314 262 C 350 246, 382 252, 418 270 C 454 288, 500 288, 540 276 C 580 264, 616 240, 654 254 C 692 266, 730 282, 772 268 C 814 254, 854 248, 896 270 C 938 286, 974 280, 1012 246 C 1044 218, 1068 224, 1094 250 C 1122 274, 1152 268, 1184 240 C 1206 222, 1222 226, 1236 236 L 1236 296 Z" fill="url(#claudeGrad)"/>
+  <!-- Luminous crest -->
+  <path d="M 104 274 C 138 258, 170 232, 206 254 C 242 276, 278 270, 314 242 C 350 214, 382 224, 418 256 C 454 282, 500 284, 540 264 C 580 244, 616 208, 654 226 C 692 244, 730 274, 772 252 C 814 230, 854 218, 896 254 C 938 278, 974 268, 1012 210 C 1044 166, 1068 172, 1094 214 C 1122 258, 1152 246, 1184 204 C 1206 178, 1222 184, 1236 196" fill="none" stroke="#f0f0ee" stroke-opacity="0.55" stroke-width="1.4" stroke-linecap="round"/>
 
   <!-- X axis -->
-  <text x="96" y="294" class="mono t11" fill="#4e4e54">29 Nov</text>
-  <text x="588" y="294" text-anchor="middle" class="mono t11" fill="#4e4e54">03 Dec</text>
-  <text x="1080" y="294" text-anchor="end" class="mono t11" fill="#4e4e54">now</text>
+  <text x="104" y="316" class="mono t11" fill="#4e4e54">30 Nov</text>
+  <text x="670" y="316" text-anchor="middle" class="mono t11" fill="#4e4e54">03 Dec</text>
+  <text x="1236" y="316" text-anchor="end" class="mono t11" fill="#4e4e54">now</text>
 
-  <!-- ==================== BOTTOM LEFT: LIMITS + ACTIVITY ==================== -->
-  <text x="40" y="340" class="mono t12" fill="#a8a8a6">limits</text>
-  <line x1="94" y1="336" x2="390" y2="336" stroke="#222226" stroke-width="1"/>
-  <text x="560" y="340" text-anchor="end" class="mono t11" fill="#68686e">│ weekly pace · ┃ scoped</text>
+  <!-- ==================== BOTTOM LEFT: LIMITS + WEEK RHYTHM ==================== -->
+  <text x="44" y="366" class="mono t12" fill="#a8a8a6">limits</text>
+  <line x1="98" y1="362" x2="472" y2="362" stroke="#222226" stroke-width="1"/>
+  <text x="646" y="366" text-anchor="end" class="mono t11" fill="#68686e">│ weekly pace · ┃ scoped</text>
 
   <!-- Claude 1 -->
-  <text x="40" y="370" class="mono t12" fill="#da7756">◆<tspan fill="#6e9694" font-size="10" dy="-3">1</tspan><tspan dy="3" fill="#e2e2e0">  Claude</tspan></text>
-  <rect x="172" y="365" width="184" height="3" rx="1.5" fill="#242428"/>
-  <rect x="172" y="365" width="99" height="3" rx="1.5" fill="#da7756"/>
-  <rect x="268" y="360" width="1.5" height="12" fill="#b4b4b8"/>
-  <rect x="295" y="360" width="2" height="12" fill="#b2a0f0"/>
-  <text x="394" y="370" text-anchor="end" class="mono t12" fill="#e2e2e0">54%</text>
-  <text x="414" y="370" class="mono t12" fill="#98bf86">on pace</text>
-  <text x="560" y="370" text-anchor="end" class="mono t11" fill="#5c5c62">3d12h</text>
+  <text x="44" y="396" class="mono t12" fill="#da7756">◆<tspan fill="#6e9694" font-size="10" dy="-3">1</tspan><tspan dy="3" fill="#e2e2e0">  Claude</tspan></text>
+  <rect x="184" y="391" width="224" height="2.4" rx="1.2" fill="#242428"/>
+  <rect x="184" y="391" width="121" height="2.4" rx="1.2" fill="#da7756"/>
+  <rect x="302" y="386" width="1.4" height="12" fill="#b4b4b8"/>
+  <rect x="334" y="386" width="1.8" height="12" fill="#b2a0f0"/>
+  <text x="448" y="396" text-anchor="end" class="mono t12" fill="#e2e2e0">54%</text>
+  <text x="470" y="396" class="mono t12" fill="#98bf86">on pace</text>
+  <text x="646" y="396" text-anchor="end" class="mono t11" fill="#5c5c62">3d11h</text>
 
   <!-- Claude 2 -->
-  <text x="40" y="394" class="mono t12" fill="#da7756">◆<tspan fill="#d4a95f" font-size="10" dy="-3">2</tspan><tspan dy="3" fill="#e2e2e0">  Claude</tspan></text>
-  <rect x="172" y="389" width="184" height="3" rx="1.5" fill="#242428"/>
-  <rect x="172" y="389" width="116" height="3" rx="1.5" fill="#da7756"/>
-  <rect x="258" y="384" width="1.5" height="12" fill="#b4b4b8"/>
-  <rect x="299" y="384" width="2" height="12" fill="#b2a0f0"/>
-  <text x="394" y="394" text-anchor="end" class="mono t12" fill="#e2e2e0">63%</text>
-  <text x="414" y="394" class="mono t12" fill="#ec7a70">hits Mon</text>
-  <text x="560" y="394" text-anchor="end" class="mono t11" fill="#5c5c62">3d17h</text>
+  <text x="44" y="420" class="mono t12" fill="#da7756">◆<tspan fill="#d4a95f" font-size="10" dy="-3">2</tspan><tspan dy="3" fill="#e2e2e0">  Claude</tspan></text>
+  <rect x="184" y="415" width="224" height="2.4" rx="1.2" fill="#242428"/>
+  <rect x="184" y="415" width="144" height="2.4" rx="1.2" fill="#da7756"/>
+  <rect x="296" y="410" width="1.4" height="12" fill="#b4b4b8"/>
+  <rect x="340" y="410" width="1.8" height="12" fill="#b2a0f0"/>
+  <text x="448" y="420" text-anchor="end" class="mono t12" fill="#e2e2e0">64%</text>
+  <text x="470" y="420" class="mono t12" fill="#ec7a70">hits Mon</text>
+  <text x="646" y="420" text-anchor="end" class="mono t11" fill="#5c5c62">3d16h</text>
 
   <!-- Codex -->
-  <text x="40" y="418" class="mono t12" fill="#f2f2f0">◇<tspan fill="#e2e2e0">   Codex</tspan></text>
-  <rect x="172" y="413" width="184" height="3" rx="1.5" fill="#242428"/>
-  <rect x="172" y="413" width="46" height="3" rx="1.5" fill="#c8c8c6"/>
-  <rect x="252" y="408" width="1.5" height="12" fill="#b4b4b8"/>
-  <text x="394" y="418" text-anchor="end" class="mono t12" fill="#e2e2e0">25%</text>
-  <text x="414" y="418" class="mono t12" fill="#98bf86">on pace</text>
-  <text x="560" y="418" text-anchor="end" class="mono t11" fill="#5c5c62">3d23h</text>
+  <text x="44" y="444" class="mono t12" fill="#f2f2f0">◇<tspan fill="#e2e2e0">   Codex</tspan></text>
+  <rect x="184" y="439" width="224" height="2.4" rx="1.2" fill="#242428"/>
+  <rect x="184" y="439" width="60" height="2.4" rx="1.2" fill="#c8c8c6"/>
+  <rect x="288" y="434" width="1.4" height="12" fill="#b4b4b8"/>
+  <text x="448" y="444" text-anchor="end" class="mono t12" fill="#e2e2e0">27%</text>
+  <text x="470" y="444" class="mono t12" fill="#98bf86">on pace</text>
+  <text x="646" y="444" text-anchor="end" class="mono t11" fill="#5c5c62">3d23h</text>
 
   <!-- Antigravity -->
-  <text x="40" y="442" class="mono t12" fill="#5c9eff">✦<tspan fill="#e2e2e0">   Antigravity</tspan></text>
-  <rect x="172" y="437" width="184" height="3" rx="1.5" fill="#242428"/>
-  <rect x="172" y="437" width="18" height="3" rx="1.5" fill="#5c9eff"/>
-  <rect x="196" y="432" width="1.5" height="12" fill="#b4b4b8"/>
-  <text x="394" y="442" text-anchor="end" class="mono t12" fill="#e2e2e0">9%</text>
-  <text x="414" y="442" class="mono t12" fill="#e2b964">hits Fri</text>
-  <text x="560" y="442" text-anchor="end" class="mono t11" fill="#5c5c62">6d11h</text>
+  <text x="44" y="468" class="mono t12" fill="#5c9eff">✦<tspan fill="#e2e2e0">   Antigravity</tspan></text>
+  <rect x="184" y="463" width="224" height="2.4" rx="1.2" fill="#242428"/>
+  <rect x="184" y="463" width="22" height="2.4" rx="1.2" fill="#5c9eff"/>
+  <rect x="212" y="458" width="1.4" height="12" fill="#b4b4b8"/>
+  <text x="448" y="468" text-anchor="end" class="mono t12" fill="#e2e2e0">10%</text>
+  <text x="470" y="468" class="mono t12" fill="#e2b964">hits Fri</text>
+  <text x="646" y="468" text-anchor="end" class="mono t11" fill="#5c5c62">6d10h</text>
 
-  <!-- Activity Heatmap -->
-  <text x="40" y="484" class="mono t12" fill="#a8a8a6">activity</text>
-  <line x1="108" y1="480" x2="412" y2="480" stroke="#222226" stroke-width="1"/>
-  <text x="560" y="484" text-anchor="end" class="mono t11" fill="#68686e">peak 112.1M · 25 Nov</text>
+  <!-- Timeframe-adaptive Week Rhythm (7d x 12 two-hour slots + right-aligned daily totals) -->
+  <text x="44" y="512" class="mono t12" fill="#a8a8a6">week rhythm</text>
+  <line x1="138" y1="508" x2="480" y2="508" stroke="#222226" stroke-width="1"/>
+  <text x="646" y="512" text-anchor="end" class="mono t11" fill="#68686e">peak 33.7M · Sat 20h</text>
 
-  <!-- Heatmap grid (5 rows x 16 weeks) -->
-  <g transform="translate(40, 498)">
-    <text x="0" y="10" class="mono t11" fill="#4e4e54">M</text>
-    <text x="0" y="34" class="mono t11" fill="#4e4e54">W</text>
-    <text x="0" y="58" class="mono t11" fill="#4e4e54">F</text>
-    <!-- Subtle intensity tiles -->
-    <g transform="translate(26, 0)">
-      <!-- Row 0 -->
-      <rect x="0" y="0" width="9" height="9" rx="2" fill="#1a1a1e"/><rect x="15" y="0" width="9" height="9" rx="2" fill="#1a1a1e"/><rect x="30" y="0" width="9" height="9" rx="2" fill="#304632"/><rect x="45" y="0" width="9" height="9" rx="2" fill="#547a50"/><rect x="60" y="0" width="9" height="9" rx="2" fill="#98bf86"/><rect x="75" y="0" width="9" height="9" rx="2" fill="#547a50"/><rect x="90" y="0" width="9" height="9" rx="2" fill="#304632"/><rect x="105" y="0" width="9" height="9" rx="2" fill="#98bf86"/><rect x="120" y="0" width="9" height="9" rx="2" fill="#da7756"/><rect x="135" y="0" width="9" height="9" rx="2" fill="#98bf86"/><rect x="150" y="0" width="9" height="9" rx="2" fill="#547a50"/><rect x="165" y="0" width="9" height="9" rx="2" fill="#98bf86"/>
-      <!-- Row 1 -->
-      <rect x="0" y="14" width="9" height="9" rx="2" fill="#1a1a1e"/><rect x="15" y="14" width="9" height="9" rx="2" fill="#304632"/><rect x="30" y="14" width="9" height="9" rx="2" fill="#547a50"/><rect x="45" y="14" width="9" height="9" rx="2" fill="#98bf86"/><rect x="60" y="14" width="9" height="9" rx="2" fill="#547a50"/><rect x="75" y="14" width="9" height="9" rx="2" fill="#98bf86"/><rect x="90" y="14" width="9" height="9" rx="2" fill="#547a50"/><rect x="105" y="14" width="9" height="9" rx="2" fill="#da7756"/><rect x="120" y="14" width="9" height="9" rx="2" fill="#98bf86"/><rect x="135" y="14" width="9" height="9" rx="2" fill="#547a50"/><rect x="150" y="14" width="9" height="9" rx="2" fill="#98bf86"/><rect x="165" y="14" width="9" height="9" rx="2" fill="#98bf86"/>
-      <!-- Row 2 -->
-      <rect x="0" y="28" width="9" height="9" rx="2" fill="#304632"/><rect x="15" y="28" width="9" height="9" rx="2" fill="#304632"/><rect x="30" y="28" width="9" height="9" rx="2" fill="#98bf86"/><rect x="45" y="28" width="9" height="9" rx="2" fill="#547a50"/><rect x="60" y="28" width="9" height="9" rx="2" fill="#98bf86"/><rect x="75" y="28" width="9" height="9" rx="2" fill="#da7756"/><rect x="90" y="28" width="9" height="9" rx="2" fill="#98bf86"/><rect x="105" y="28" width="9" height="9" rx="2" fill="#547a50"/><rect x="120" y="28" width="9" height="9" rx="2" fill="#98bf86"/><rect x="135" y="28" width="9" height="9" rx="2" fill="#da7756"/><rect x="150" y="28" width="9" height="9" rx="2" fill="#98bf86"/><rect x="165" y="28" width="9" height="9" rx="2" fill="#547a50"/>
-      <!-- Row 3 -->
-      <rect x="0" y="42" width="9" height="9" rx="2" fill="#1a1a1e"/><rect x="15" y="42" width="9" height="9" rx="2" fill="#547a50"/><rect x="30" y="42" width="9" height="9" rx="2" fill="#547a50"/><rect x="45" y="42" width="9" height="9" rx="2" fill="#98bf86"/><rect x="60" y="42" width="9" height="9" rx="2" fill="#304632"/><rect x="75" y="42" width="9" height="9" rx="2" fill="#547a50"/><rect x="90" y="42" width="9" height="9" rx="2" fill="#98bf86"/><rect x="105" y="42" width="9" height="9" rx="2" fill="#98bf86"/><rect x="120" y="42" width="9" height="9" rx="2" fill="#547a50"/><rect x="135" y="42" width="9" height="9" rx="2" fill="#98bf86"/><rect x="150" y="42" width="9" height="9" rx="2" fill="#547a50"/><rect x="165" y="42" width="9" height="9" rx="2" fill="#da7756"/>
+  <!-- Time headers -->
+  <g transform="translate(44, 534)" class="mono t11">
+    <text x="46" y="0" fill="#4e4e54">00</text>
+    <text x="106" y="0" fill="#4e4e54">04</text>
+    <text x="166" y="0" fill="#4e4e54">08</text>
+    <text x="226" y="0" fill="#4e4e54">12</text>
+    <text x="286" y="0" fill="#4e4e54">16</text>
+    <text x="346" y="0" fill="#4e4e54">20</text>
+    <text x="602" y="0" text-anchor="end" fill="#4e4e54">total</text>
+
+    <!-- Mon -->
+    <text x="0" y="18" fill="#5c5c62">Mon</text>
+    <g transform="translate(46, 9)">
+      <rect x="0" y="0" width="9" height="9" rx="2" fill="#5c3930"/><rect x="30" y="0" width="9" height="9" rx="2" fill="#2c3e5e"/><rect x="60" y="0" width="9" height="9" rx="2" fill="#1b1b20"/><rect x="90" y="0" width="9" height="9" rx="2" fill="#7c4738"/><rect x="120" y="0" width="9" height="9" rx="2" fill="#da7756"/><rect x="150" y="0" width="9" height="9" rx="2" fill="#9e5a46"/><rect x="180" y="0" width="9" height="9" rx="2" fill="#4269a8"/><rect x="210" y="0" width="9" height="9" rx="2" fill="#7c4738"/><rect x="240" y="0" width="9" height="9" rx="2" fill="#9e5a46"/><rect x="270" y="0" width="9" height="9" rx="2" fill="#68686c"/><rect x="300" y="0" width="9" height="9" rx="2" fill="#7c4738"/><rect x="330" y="0" width="9" height="9" rx="2" fill="#5c3930"/>
     </g>
+    <text x="602" y="18" text-anchor="end" fill="#6e6e74">31.2M</text>
+
+    <!-- Tue -->
+    <text x="0" y="34" fill="#5c5c62">Tue</text>
+    <g transform="translate(46, 25)">
+      <rect x="0" y="0" width="9" height="9" rx="2" fill="#5c3930"/><rect x="30" y="0" width="9" height="9" rx="2" fill="#1b1b20"/><rect x="60" y="0" width="9" height="9" rx="2" fill="#1b1b20"/><rect x="90" y="0" width="9" height="9" rx="2" fill="#4269a8"/><rect x="120" y="0" width="9" height="9" rx="2" fill="#5c9eff"/><rect x="150" y="0" width="9" height="9" rx="2" fill="#9e5a46"/><rect x="180" y="0" width="9" height="9" rx="2" fill="#da7756"/><rect x="210" y="0" width="9" height="9" rx="2" fill="#7c4738"/><rect x="240" y="0" width="9" height="9" rx="2" fill="#4269a8"/><rect x="270" y="0" width="9" height="9" rx="2" fill="#9e5a46"/><rect x="300" y="0" width="9" height="9" rx="2" fill="#7c4738"/><rect x="330" y="0" width="9" height="9" rx="2" fill="#68686c"/>
+    </g>
+    <text x="602" y="34" text-anchor="end" fill="#6e6e74">34.8M</text>
+
+    <!-- Wed -->
+    <text x="0" y="50" fill="#5c5c62">Wed</text>
+    <g transform="translate(46, 41)">
+      <rect x="0" y="0" width="9" height="9" rx="2" fill="#7c4738"/><rect x="30" y="0" width="9" height="9" rx="2" fill="#5c3930"/><rect x="60" y="0" width="9" height="9" rx="2" fill="#4269a8"/><rect x="90" y="0" width="9" height="9" rx="2" fill="#9e5a46"/><rect x="120" y="0" width="9" height="9" rx="2" fill="#da7756"/><rect x="150" y="0" width="9" height="9" rx="2" fill="#da7756"/><rect x="180" y="0" width="9" height="9" rx="2" fill="#5c9eff"/><rect x="210" y="0" width="9" height="9" rx="2" fill="#9e5a46"/><rect x="240" y="0" width="9" height="9" rx="2" fill="#a8a8aa"/><rect x="270" y="0" width="9" height="9" rx="2" fill="#da7756"/><rect x="300" y="0" width="9" height="9" rx="2" fill="#9e5a46"/><rect x="330" y="0" width="9" height="9" rx="2" fill="#5c3930"/>
+    </g>
+    <text x="602" y="50" text-anchor="end" fill="#6e6e74">54.6M</text>
+
+    <!-- Thu -->
+    <text x="0" y="66" fill="#5c5c62">Thu</text>
+    <g transform="translate(46, 57)">
+      <rect x="0" y="0" width="9" height="9" rx="2" fill="#5c3930"/><rect x="30" y="0" width="9" height="9" rx="2" fill="#1b1b20"/><rect x="60" y="0" width="9" height="9" rx="2" fill="#1b1b20"/><rect x="90" y="0" width="9" height="9" rx="2" fill="#7c4738"/><rect x="120" y="0" width="9" height="9" rx="2" fill="#9e5a46"/><rect x="150" y="0" width="9" height="9" rx="2" fill="#5c9eff"/><rect x="180" y="0" width="9" height="9" rx="2" fill="#da7756"/><rect x="210" y="0" width="9" height="9" rx="2" fill="#da7756"/><rect x="240" y="0" width="9" height="9" rx="2" fill="#9e5a46"/><rect x="270" y="0" width="9" height="9" rx="2" fill="#5c9eff"/><rect x="300" y="0" width="9" height="9" rx="2" fill="#da7756"/><rect x="330" y="0" width="9" height="9" rx="2" fill="#7c4738"/>
+    </g>
+    <text x="602" y="66" text-anchor="end" fill="#6e6e74">56.5M</text>
+
+    <!-- Fri -->
+    <text x="0" y="82" fill="#5c5c62">Fri</text>
+    <g transform="translate(46, 73)">
+      <rect x="0" y="0" width="9" height="9" rx="2" fill="#7c4738"/><rect x="30" y="0" width="9" height="9" rx="2" fill="#5c3930"/><rect x="60" y="0" width="9" height="9" rx="2" fill="#1b1b20"/><rect x="90" y="0" width="9" height="9" rx="2" fill="#9e5a46"/><rect x="120" y="0" width="9" height="9" rx="2" fill="#da7756"/><rect x="150" y="0" width="9" height="9" rx="2" fill="#c8c8c6"/><rect x="180" y="0" width="9" height="9" rx="2" fill="#da7756"/><rect x="210" y="0" width="9" height="9" rx="2" fill="#5c9eff"/><rect x="240" y="0" width="9" height="9" rx="2" fill="#da7756"/><rect x="270" y="0" width="9" height="9" rx="2" fill="#9e5a46"/><rect x="300" y="0" width="9" height="9" rx="2" fill="#da7756"/><rect x="330" y="0" width="9" height="9" rx="2" fill="#7c4738"/>
+    </g>
+    <text x="602" y="82" text-anchor="end" fill="#6e6e74">63.1M</text>
+
+    <!-- Sat -->
+    <text x="0" y="98" fill="#5c5c62">Sat</text>
+    <g transform="translate(46, 89)">
+      <rect x="0" y="0" width="9" height="9" rx="2" fill="#7c4738"/><rect x="30" y="0" width="9" height="9" rx="2" fill="#5c3930"/><rect x="60" y="0" width="9" height="9" rx="2" fill="#1b1b20"/><rect x="90" y="0" width="9" height="9" rx="2" fill="#1b1b20"/><rect x="120" y="0" width="9" height="9" rx="2" fill="#4269a8"/><rect x="150" y="0" width="9" height="9" rx="2" fill="#1b1b20"/><rect x="180" y="0" width="9" height="9" rx="2" fill="#9e5a46"/><rect x="210" y="0" width="9" height="9" rx="2" fill="#da7756"/><rect x="240" y="0" width="9" height="9" rx="2" fill="#5c9eff"/><rect x="270" y="0" width="9" height="9" rx="2" fill="#da7756"/><rect x="300" y="0" width="9" height="9" rx="2" fill="#da7756"/><rect x="330" y="0" width="9" height="9" rx="2" fill="#c8c8c6"/>
+    </g>
+    <text x="602" y="98" text-anchor="end" fill="#6e6e74">83.5M</text>
+
+    <!-- Sun (today) -->
+    <text x="0" y="114" fill="#ececea">Sun</text>
+    <g transform="translate(46, 105)">
+      <rect x="0" y="0" width="9" height="9" rx="2" fill="#7c4738"/><rect x="30" y="0" width="9" height="9" rx="2" fill="#9e5a46"/><rect x="60" y="0" width="9" height="9" rx="2" fill="#4269a8"/><rect x="90" y="0" width="9" height="9" rx="2" fill="#9e5a46"/><rect x="120" y="0" width="9" height="9" rx="2" fill="#da7756"/><rect x="150" y="0" width="9" height="9" rx="2" fill="#da7756"/><rect x="180" y="0" width="9" height="9" rx="2" fill="#5c9eff"/><rect x="210" y="0" width="9" height="9" rx="2" fill="#da7756"/><rect x="240" y="0" width="9" height="9" rx="2" fill="#5c9eff"/><rect x="270" y="0" width="9" height="9" rx="2" fill="#da7756"/><rect x="300" y="0" width="9" height="9" rx="2" fill="#da7756"/><polygon points="334.5,0 339,4.5 334.5,9 330,4.5" fill="#5c9eff"/>
+    </g>
+    <text x="602" y="114" text-anchor="end" fill="#b4b4b8">93.9M</text>
   </g>
 
   <!-- ==================== BOTTOM RIGHT: MODELS + MACHINES ==================== -->
-  <text x="612" y="340" class="mono t12" fill="#a8a8a6">models</text>
-  <line x1="668" y1="336" x2="1054" y2="336" stroke="#222226" stroke-width="1"/>
-  <text x="1080" y="340" text-anchor="end" class="mono t11" fill="#68686e">7d</text>
+  <text x="706" y="366" class="mono t12" fill="#a8a8a6">models</text>
+  <line x1="762" y1="362" x2="1208" y2="362" stroke="#222226" stroke-width="1"/>
+  <text x="1236" y="366" text-anchor="end" class="mono t11" fill="#68686e">7d</text>
 
-  <!-- Model 1: Opus 5.5 -->
-  <text x="612" y="368" class="mono t12" fill="#da7756">◆</text>
-  <text x="630" y="368" class="mono t12" fill="#e2e2e0">Opus 5.5</text>
-  <text x="1080" y="368" text-anchor="end" class="mono t12" fill="#a8a8a6">92.2M  <tspan fill="#68686e">38%</tspan></text>
-  <rect x="630" y="376" width="450" height="3" rx="1.5" fill="#242428"/>
-  <rect x="630" y="376" width="450" height="3" rx="1.5" fill="#da7756"/>
+  <!-- Model 1 -->
+  <text x="706" y="396" class="mono t12" fill="#da7756">◆</text>
+  <text x="724" y="396" class="mono t12" fill="#e2e2e0">Opus 4.5</text>
+  <text x="1236" y="396" text-anchor="end" class="mono t12" fill="#a8a8a6">127.5M  <tspan fill="#68686e">30%</tspan></text>
+  <rect x="724" y="405" width="512" height="2.4" rx="1.2" fill="#242428"/>
+  <rect x="724" y="405" width="512" height="2.4" rx="1.2" fill="#da7756"/>
 
-  <!-- Model 2: Gemini 4 Neon -->
-  <text x="612" y="404" class="mono t12" fill="#5c9eff">✦</text>
-  <text x="630" y="404" class="mono t12" fill="#e2e2e0">Gemini 4 Neon</text>
-  <text x="1080" y="404" text-anchor="end" class="mono t12" fill="#a8a8a6">54.6M  <tspan fill="#68686e">23%</tspan></text>
-  <rect x="630" y="412" width="450" height="3" rx="1.5" fill="#242428"/>
-  <rect x="630" y="412" width="268" height="3" rx="1.5" fill="#5c9eff"/>
+  <!-- Model 2 -->
+  <text x="706" y="434" class="mono t12" fill="#5c9eff">✦</text>
+  <text x="724" y="434" class="mono t12" fill="#e2e2e0">Gemini 2.5 Pro</text>
+  <text x="1236" y="434" text-anchor="end" class="mono t12" fill="#a8a8a6">116.9M  <tspan fill="#68686e">28%</tspan></text>
+  <rect x="724" y="443" width="512" height="2.4" rx="1.2" fill="#242428"/>
+  <rect x="724" y="443" width="468" height="2.4" rx="1.2" fill="#5c9eff"/>
 
-  <!-- Model 3: Fable 5.2 -->
-  <text x="612" y="440" class="mono t12" fill="#da7756">◆</text>
-  <text x="630" y="440" class="mono t12" fill="#e2e2e0">Fable 5.2</text>
-  <text x="1080" y="440" text-anchor="end" class="mono t12" fill="#a8a8a6">30.2M  <tspan fill="#68686e">13%</tspan></text>
-  <rect x="630" y="448" width="450" height="3" rx="1.5" fill="#242428"/>
-  <rect x="630" y="448" width="148" height="3" rx="1.5" fill="#da7756"/>
+  <!-- Model 3 -->
+  <text x="706" y="472" class="mono t12" fill="#da7756">◆</text>
+  <text x="724" y="472" class="mono t12" fill="#e2e2e0">Sonnet 4.5</text>
+  <text x="1236" y="472" text-anchor="end" class="mono t12" fill="#a8a8a6">57.9M  <tspan fill="#68686e">14%</tspan></text>
+  <rect x="724" y="481" width="512" height="2.4" rx="1.2" fill="#242428"/>
+  <rect x="724" y="481" width="232" height="2.4" rx="1.2" fill="#da7756"/>
 
-  <!-- Model 4: GPT-6.2 Sol -->
-  <text x="612" y="476" class="mono t12" fill="#f2f2f0">◇</text>
-  <text x="630" y="476" class="mono t12" fill="#e2e2e0">GPT-6.2 Sol</text>
-  <text x="1080" y="476" text-anchor="end" class="mono t12" fill="#a8a8a6">27.7M  <tspan fill="#68686e">11%</tspan></text>
-  <rect x="630" y="484" width="450" height="3" rx="1.5" fill="#242428"/>
-  <rect x="630" y="484" width="136" height="3" rx="1.5" fill="#d4d4d2"/>
+  <!-- Model 4 -->
+  <text x="706" y="510" class="mono t12" fill="#f2f2f0">◇</text>
+  <text x="724" y="510" class="mono t12" fill="#e2e2e0">Codex</text>
+  <text x="1236" y="510" text-anchor="end" class="mono t12" fill="#a8a8a6">46.2M  <tspan fill="#68686e">11%</tspan></text>
+  <rect x="724" y="519" width="512" height="2.4" rx="1.2" fill="#242428"/>
+  <rect x="724" y="519" width="186" height="2.4" rx="1.2" fill="#d4d4d2"/>
+
+  <!-- Model 5 -->
+  <text x="706" y="548" class="mono t12" fill="#da7756">◆</text>
+  <text x="724" y="548" class="mono t12" fill="#e2e2e0">Haiku 4.5</text>
+  <text x="1236" y="548" text-anchor="end" class="mono t12" fill="#a8a8a6">33.5M   <tspan fill="#68686e">8%</tspan></text>
+  <rect x="724" y="557" width="512" height="2.4" rx="1.2" fill="#242428"/>
+  <rect x="724" y="557" width="134" height="2.4" rx="1.2" fill="#da7756"/>
 
   <!-- Machines summary -->
-  <text x="612" y="522" class="mono t12" fill="#a8a8a6">machines</text>
-  <line x1="686" y1="518" x2="1080" y2="518" stroke="#222226" stroke-width="1"/>
-  <text x="612" y="544" class="mono t12" fill="#b4b4b8">Mac 86%      <tspan fill="#7c7c82">Nebula 14%</tspan></text>
+  <text x="706" y="606" class="mono t12" fill="#a8a8a6">machines</text>
+  <line x1="780" y1="602" x2="1236" y2="602" stroke="#222226" stroke-width="1"/>
+  <text x="706" y="630" class="mono t12" fill="#b4b4b8">Mac 90%      <tspan fill="#7c7c82">Linux 10%</tspan></text>
 
   <!-- Quiet footer -->
-  <text x="40" y="578" class="mono t11" fill="#48484e">1 24h   2 7d   3 30d   4 all   ·   r refresh   ·   esc back</text>
+  <text x="44" y="690" class="mono t11" fill="#4e4e54">1 24h   2 7d   3 30d   4 all   ·   avg 3.10M/hr   ·   r refresh   ·   esc back</text>
 </svg>

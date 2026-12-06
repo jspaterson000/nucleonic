@@ -2,11 +2,11 @@
 
 # NUCLEONIC
 
-### Mission control for parallel coding agents.
+### The terminal cockpit for parallel coding agents.
 
-**Pure-black Omarchy aesthetics · Inbox-zero agent triage · Multi-account quota pacing & fullscreen Braille telemetry.**
+**Inbox-zero triage · Live 7-day quota pacing · Fullscreen provider-tinted Braille telemetry · Pure-black native Rust.**
 
-One native Rust binary. Zero Electron. Persistent sessions across macOS and remote Linux machines.
+Run 8–12 agents across Claude Code, Codex, Gemini, and remote Linux workstations without losing track of what needs you — or burning blind into rate limits.
 
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-242428?style=flat-square&labelColor=0a0a0c)](LICENSE)
 [![Built in Rust](https://img.shields.io/badge/rust-single_binary-242428?style=flat-square&labelColor=0a0a0c)](#quick-start)
@@ -35,10 +35,10 @@ Running **one** coding agent in a terminal tab is easy. Running **8–12 agents 
 | Capability | Plain Multiplexer / Stock Herdr | **Nucleonic** |
 |---|---|---|
 | **Session list** | Workspace trees; done state clears on focus | **`Now / Next / Later` triage inbox**, sticky `done` latches, `seen` & `background` states |
-| **Split tabs** | Separate row per pane | **Merged into one calm row** with every provider logo (`◆ opus¹ / ◇ gpt-6.2`) & most urgent status |
+| **Split tabs** | Separate row per pane | **Merged into one calm row** with every provider logo (`◆ sonnet² / ◇ codex`) & most urgent status |
 | **Rate limits** | Check each CLI manually | **Sidebar usage cluster** with **7-day pacing ticks (`│`)**, hover pacing readouts, & scoped model ticks (`┃`) |
-| **Analytics** | None | **Fullscreen Braille Telemetry (`Cmd+U` / click usage)** — token velocity, hit-time forecasts, heatmap, model leaderboard |
-| **Collapsed mode** | Minimal workspace numbers | **7-col Omarchy Icon Dock Rail** (`Cmd+\` / `Cmd+B`) with brand logos, status dots, telemetry & machine toggles |
+| **Analytics** | None | **Fullscreen Braille Telemetry (`Cmd+U` / click usage)** — stacked multi-provider velocity, hit-time forecasts, adaptive rhythm views, model leaderboard |
+| **Collapsed mode** | Minimal workspace numbers | **7-col Icon Dock Rail** (`Cmd+\` / `Cmd+B`) with brand logos, status dots, telemetry & machine toggles |
 | **Navigation** | Manual cycling | **1-chord inbox triage** — `Cmd+J` next needs me / bounce back, `Cmd+Shift+D` handled & auto-advance, `Cmd+1..9` direct jump |
 | **Onboarding** | Manual TOML editing | **`nucleonic setup`** pure-black interactive TUI with live preview & auto-CLI detection |
 
@@ -56,7 +56,7 @@ Know exactly how fast you're burning across every provider, account, and machine
 
 - **7-Day Pacing Ticks (`│`)** — every weekly bar marks where *today* sits in the 7-day reset window. Bar left of `│` = under pace; bar past `│` = burning hot. Hover any sidebar usage row for an instant live readout (`│ 52% wk · 14% under (~73%)`).
 - **Per-Model Scoped Limits (`┃`)** — lavender tick overlays model-specific caps directly onto the account's row with zero extra vertical clutter.
-- **Fullscreen Braille Dashboard (`contrib/nucleonic-telemetry`)** — press `Cmd+U` (or click anywhere on the sidebar `usage` panel) for a borderless, pure-black 24-bit TrueColor dashboard: `24h / 7d / 30d / all` velocity curves, Monte Carlo hit-time forecasts, daily activity heatmap, and ranked model usage across Claude, Codex, and Antigravity / Gemini.
+- **Fullscreen Braille Dashboard (`contrib/nucleonic-telemetry`)** — press `Cmd+U` (or click anywhere on the sidebar `usage` panel) for a borderless, pure-black 24-bit TrueColor dashboard: stacked multi-provider Braille velocity curves (`Claude` coral, `Gemini` blue, `Codex` ivory), Monte Carlo hit-time forecasts, timeframe-adaptive rhythm panels (`24h` hourly pulse, `7d` day×time-of-day matrix with daily totals, `30d` daily pulse, `all` streak calendar), and ranked model usage across every machine.
 
 ---
 
@@ -68,10 +68,10 @@ Know exactly how fast you're burning across every provider, account, and machine
 - **1-chord sweep** — press `Cmd+J` to jump straight to the highest-priority `needs me` or `done` session across Mac and remote Linux hosts; press `Cmd+J` again when caught up to **bounce right back** to where you were working. Press `Cmd+Shift+D` to mark handled and auto-advance to the next session waiting on you.
 - **Merged split-pane sessions** — pair Claude with Codex or a test runner in a split tab; Nucleonic keeps them on one sidebar row carrying both provider logos and surfacing whichever pane needs you.
 
-### Pure-Black Omarchy Craft
+### Pure-Black Obsidian Craft
 - **Calm colour hierarchy** — pure `#000000` canvas where colour belongs strictly to provider brands (`◆` Claude, `◇` Codex, `✦` Antigravity / Gemini, `◈` OpenCode, `▸` Cursor) and actionable signals (red = `needs me`, sage = `done`). Optional `NUCLEONIC_CUSTOM_ICONS=1` for custom PUA brand fonts.
 - **7-column Collapsed Icon Dock Rail** — collapse the sidebar (`Cmd+\`, `Cmd+B`, or `«`) into a sleek pure-black icon rail with full-width brand logos, status dots, active/blocked `▎` rails, telemetry trigger (`◔`), and compact machine indicators.
-- **Omarchy Machines Bar** — hairline-embedded `─ machines ─` header matching `─ usage ─`, OS glyphs, active focus rail, and right-aligned live status across local and SSH hosts.
+- **Minimal Machines Bar** — hairline-embedded `─ machines ─` header matching `─ usage ─`, OS glyphs, active focus rail, and right-aligned live status across local and SSH hosts.
 
 ### Interactive Setup & Zero-Friction Helpers
 - **`nucleonic setup`** — pure-black terminal wizard with live sidebar preview, automatic agent CLI detection, timestamped backup-before-write config generation, and a ready-to-run `~/.local/bin/nucleonic` wrapper.
@@ -120,7 +120,7 @@ Designed for Ghostty / modern Kitty-protocol terminals (macOS `Cmd` bindings map
 | `Cmd+1..9` / `Alt+1..9` | Direct jump to visible sidebar slot `1`–`9` |
 | `Cmd+↑/↓` / `Alt+↑/↓` | Walk triaged sessions across all machines |
 | `Cmd+K` / `Alt+K` | Fuzzy session navigator across all hosts |
-| `Cmd+\` or `Cmd+B` | Toggle 7-col Omarchy Icon Dock Rail |
+| `Cmd+\` or `Cmd+B` | Toggle 7-col Icon Dock Rail |
 | `Cmd+U` / `Alt+U` | Open fullscreen Braille Telemetry dashboard (or click `usage`) |
 | `Cmd+N` / `Alt+N` | Open session launcher popup |
 
@@ -184,7 +184,7 @@ Point `NUCLEONIC_USAGE_COMMAND` (or `HERDR_USAGE_COMMAND`) to any executable tha
 }
 ```
 
-- `NUCLEONIC_AGENT_FIRST_SIDEBAR=1` — enable the agent-first triage sidebar, icon dock rail, and Omarchy machines bar.
+- `NUCLEONIC_AGENT_FIRST_SIDEBAR=1` — enable the agent-first triage sidebar, icon dock rail, and machines bar.
 - `NUCLEONIC_USAGE_COMMAND=/path/to/collector` — command producing usage snapshot JSON.
 - `NUCLEONIC_USAGE_PROVIDERS=claude,codex` — optional comma-separated provider allowlist for `nucleonic-usage`.
 - `NUCLEONIC_CUSTOM_ICONS=1` — opt into Private Use Area brand glyphs if using a custom icon font.
@@ -201,7 +201,7 @@ cargo build --release
 cargo test
 ```
 
-See [`contrib/config.example.toml`](./contrib/config.example.toml) for a standalone pure-black Omarchy configuration.
+See [`contrib/config.example.toml`](./contrib/config.example.toml) for a standalone pure-black configuration.
 
 ---
 

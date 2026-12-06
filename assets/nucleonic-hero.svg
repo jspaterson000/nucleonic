@@ -1,191 +1,214 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 620" width="1120" height="620" role="img" aria-label="Nucleonic terminal workspace showing agent-first triage sidebar, 7-day usage pacing, and Omarchy machines bar">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 840" width="1440" height="840" role="img" aria-label="Nucleonic pure-black terminal workspace with agent-first triage sidebar, 7-day quota pacing ticks, and multi-host machine status">
   <defs>
-    <linearGradient id="bgShade" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#050507"/>
-      <stop offset="100%" stop-color="#000000"/>
-    </linearGradient>
     <style>
       .mono { font-family: "JetBrains Mono", "SF Mono", ui-monospace, Menlo, Consolas, monospace; }
       .b { font-weight: 700; }
-      .s { font-weight: 600; }
       .t11 { font-size: 11px; }
       .t12 { font-size: 12px; }
       .t13 { font-size: 13px; }
-      .t14 { font-size: 14px; }
+      .t14 { font-size: 13.5px; }
     </style>
   </defs>
 
-  <!-- Outer frame -->
-  <rect x="0" y="0" width="1120" height="620" rx="14" fill="url(#bgShade)" stroke="#242428" stroke-width="1.5"/>
+  <!-- Pure obsidian frameless canvas (matching 14" MacBook Pro aspect ratio) -->
+  <rect x="0" y="0" width="1440" height="840" rx="14" fill="#000000" stroke="#222226" stroke-width="1.2"/>
 
-  <!-- Sidebar / Main vertical hairline separator -->
-  <line x1="364" y1="16" x2="364" y2="604" stroke="#202024" stroke-width="1"/>
+  <!-- Subtle top hairline & sidebar separator -->
+  <line x1="16" y1="14" x2="1424" y2="14" stroke="#18181b" stroke-width="1"/>
+  <line x1="372" y1="14" x2="372" y2="824" stroke="#1e1e22" stroke-width="1"/>
 
-  <!-- ==================== SIDEBAR ==================== -->
-  <!-- Sessions Header -->
-  <text x="26" y="42" class="mono b t13" fill="#e2e2e0">Sessions</text>
-  <text x="344" y="42" text-anchor="end" class="mono t12" fill="#ec7a70">1 needs me</text>
+  <!-- ==================== SIDEBAR (25.8% width — generous air) ==================== -->
+  <!-- Header -->
+  <text x="24" y="42" class="mono b t14" fill="#e2e2e0">Sessions</text>
+  <text x="354" y="42" text-anchor="end" class="mono t11" fill="#ec7a70">1 needs me</text>
 
   <!-- NOW lane -->
-  <text x="26" y="72" class="mono t11" fill="#8c8c90">Now  <tspan fill="#5c5c62">4</tspan></text>
+  <text x="24" y="76" class="mono t12" fill="#88888d">Now  <tspan fill="#5c5c62">5</tspan></text>
 
-  <!-- Row 1: Blocked (red rail + active highlight) -->
-  <rect x="12" y="84" width="340" height="46" rx="4" fill="#161618"/>
-  <rect x="12" y="84" width="3" height="46" rx="1.5" fill="#ec7a70"/>
-  <text x="26" y="103" class="mono b t13" fill="#ec7a70">◉</text>
-  <text x="44" y="103" class="mono b t13" fill="#ececea">API rate-limit backoff</text>
-  <text x="342" y="103" text-anchor="end" class="mono t11" fill="#848488">4m</text>
-  <text x="28" y="121" class="mono t11" fill="#4a4a50">1</text>
-  <text x="44" y="121" class="mono t12" fill="#ec7a70">needs me</text>
-  <text x="114" y="121" class="mono t12" fill="#da7756">◆</text>
-  <text x="129" y="121" class="mono t12" fill="#b46348">opus</text>
-  <text x="159" y="118" class="mono t11" fill="#6e9694">¹</text>
+  <!-- Row 1: Blocked + PR failing checks -->
+  <text x="24" y="102" class="mono b t13" fill="#ec7a70">◉</text>
+  <text x="40" y="102" class="mono b t13" fill="#ececea">API rate-limit backoff</text>
+  <text x="354" y="102" text-anchor="end" class="mono t12" fill="#7c7c82">4m</text>
+  <text x="24" y="120" class="mono t12" fill="#4e4e54">1</text>
+  <text x="40" y="120" class="mono t12" fill="#ec7a70">needs me</text>
+  <text x="104" y="120" class="mono t12" fill="#525258">·</text>
+  <text x="116" y="120" class="mono t12" fill="#da7756">◆</text>
+  <text x="131" y="120" class="mono t12" fill="#b46348">opus<tspan fill="#6e9694" font-size="10" dy="-3">1</tspan></text>
+  <text x="40" y="137" class="mono t11" fill="#ec7a70">PR #418 · 2 checks failing</text>
 
-  <!-- Row 2: Done (sticky green latch, merged split tab!) -->
-  <text x="26" y="154" class="mono b t13" fill="#98bf86">✓</text>
-  <text x="44" y="154" class="mono b t13" fill="#ececea">Auth migration &amp; tests</text>
-  <text x="28" y="172" class="mono t11" fill="#4a4a50">2</text>
-  <text x="44" y="172" class="mono t12" fill="#98bf86">done</text>
-  <text x="84" y="172" class="mono t12" fill="#da7756">◆</text>
-  <text x="99" y="172" class="mono t12" fill="#b46348">fable</text>
-  <text x="137" y="169" class="mono t11" fill="#d4a95f">²</text>
-  <text x="148" y="172" class="mono t12" fill="#5c5c62">/</text>
-  <text x="160" y="172" class="mono t12" fill="#f2f2f0">◇</text>
-  <text x="175" y="172" class="mono t12" fill="#b8b8b6">gpt-6.2</text>
+  <!-- Row 2: Active focused row (subtle neutral rail + dark selection fill) -->
+  <rect x="10" y="154" width="352" height="44" rx="2" fill="#161618"/>
+  <rect x="10" y="154" width="2.5" height="44" fill="#9a9a9e"/>
+  <text x="24" y="173" class="mono t13" fill="#e2e2e0">◐</text>
+  <text x="40" y="173" class="mono b t13" fill="#f0f0ee">Telemetry Braille engine</text>
+  <text x="354" y="173" text-anchor="end" class="mono t12" fill="#88888d">4m</text>
+  <text x="24" y="191" class="mono t12" fill="#5a5a60">2</text>
+  <text x="40" y="191" class="mono t12" fill="#a8a8ac">working</text>
+  <text x="98" y="191" class="mono t12" fill="#525258">·</text>
+  <text x="110" y="191" class="mono t12" fill="#5c9eff">✦</text>
+  <text x="125" y="191" class="mono t12" fill="#4e84d4">gemini</text>
 
-  <!-- Row 3: Working (remote Nebula host marker) -->
-  <text x="26" y="205" class="mono t13" fill="#e2e2e0">◐</text>
-  <text x="44" y="205" class="mono t13" fill="#dcdcd8">GPU kernel benchmark</text>
-  <text x="342" y="205" text-anchor="end" class="mono t11" fill="#848488">↗ 12m</text>
-  <text x="28" y="223" class="mono t11" fill="#4a4a50">3</text>
-  <text x="44" y="223" class="mono t12" fill="#9a9a9e">working</text>
-  <text x="106" y="223" class="mono t12" fill="#5c9eff">✦</text>
-  <text x="121" y="223" class="mono t12" fill="#4b82d1">neon</text>
+  <!-- Row 3: Sticky done latch (merged split tab: Claude + Codex) -->
+  <text x="24" y="224" class="mono b t13" fill="#98bf86">✓</text>
+  <text x="40" y="224" class="mono t13" fill="#e2e2e0">Auth migration &amp; tests</text>
+  <text x="24" y="242" class="mono t12" fill="#4e4e54">3</text>
+  <text x="40" y="242" class="mono t12" fill="#98bf86">done</text>
+  <text x="76" y="242" class="mono t12" fill="#525258">·</text>
+  <text x="88" y="242" class="mono t12" fill="#da7756">◆</text>
+  <text x="103" y="242" class="mono t12" fill="#b46348">sonnet<tspan fill="#d4a95f" font-size="10" dy="-3">2</tspan></text>
+  <text x="158" y="242" class="mono t12" fill="#525258">/</text>
+  <text x="170" y="242" class="mono t12" fill="#e8e8e6">◇</text>
+  <text x="185" y="242" class="mono t12" fill="#a8a8aa">codex</text>
 
-  <!-- Row 4: Working local -->
-  <text x="26" y="256" class="mono t13" fill="#e2e2e0">◐</text>
-  <text x="44" y="256" class="mono t13" fill="#dcdcd8">Telemetry Braille engine</text>
-  <text x="342" y="256" text-anchor="end" class="mono t11" fill="#848488">2m</text>
-  <text x="28" y="274" class="mono t11" fill="#4a4a50">4</text>
-  <text x="44" y="274" class="mono t12" fill="#9a9a9e">working</text>
-  <text x="106" y="274" class="mono t12" fill="#f2f2f0">◇</text>
-  <text x="121" y="274" class="mono t12" fill="#b8b8b6">sol</text>
+  <!-- Row 4: Background task -->
+  <text x="24" y="276" class="mono t13" fill="#7c7c82">◌</text>
+  <text x="40" y="276" class="mono t13" fill="#dcdcd8">Zero-downtime queue drain</text>
+  <text x="354" y="276" text-anchor="end" class="mono t12" fill="#7c7c82">7m</text>
+  <text x="24" y="294" class="mono t12" fill="#4e4e54">4</text>
+  <text x="40" y="294" class="mono t12" fill="#88888d">background</text>
+  <text x="120" y="294" class="mono t12" fill="#525258">·</text>
+  <text x="132" y="294" class="mono t12" fill="#da7756">◆</text>
+  <text x="147" y="294" class="mono t12" fill="#b46348">opus<tspan fill="#6e9694" font-size="10" dy="-3">1</tspan></text>
 
-  <!-- LATER lane (compact) -->
-  <text x="26" y="308" class="mono t11" fill="#8c8c90">Later ▾  <tspan fill="#5c5c62">2</tspan></text>
-  <text x="28" y="328" class="mono t11" fill="#4a4a50">5</text>
-  <text x="44" y="328" class="mono t12" fill="#96969a">Release notes draft</text>
-  <text x="342" y="328" text-anchor="end" class="mono t12" fill="#da7756">◆</text>
+  <!-- Row 5: Remote Linux host working -->
+  <text x="24" y="328" class="mono t13" fill="#dcdcd8">◐</text>
+  <text x="40" y="328" class="mono t13" fill="#dcdcd8">CUDA kernel benchmark</text>
+  <text x="354" y="328" text-anchor="end" class="mono t12" fill="#7c7c82">↗ 11m</text>
+  <text x="24" y="346" class="mono t12" fill="#4e4e54">5</text>
+  <text x="40" y="346" class="mono t12" fill="#88888d">working</text>
+  <text x="98" y="346" class="mono t12" fill="#525258">·</text>
+  <text x="110" y="346" class="mono t12" fill="#e8e8e6">◇</text>
+  <text x="125" y="346" class="mono t12" fill="#a8a8aa">codex</text>
 
-  <text x="28" y="348" class="mono t11" fill="#4a4a50">6</text>
-  <text x="44" y="348" class="mono t12" fill="#96969a">Billing webhook cleanup</text>
-  <text x="342" y="348" text-anchor="end" class="mono t12" fill="#5c9eff">✦</text>
+  <!-- LATER lane (compact 1-line rows) -->
+  <text x="24" y="392" class="mono t12" fill="#88888d">Later ▾  <tspan fill="#5c5c62">3</tspan></text>
 
-  <!-- ==================== USAGE CLUSTER ==================== -->
-  <!-- Hover pacing readout on header -->
-  <rect x="12" y="378" width="340" height="19" rx="3" fill="#101012"/>
-  <text x="22" y="391" class="mono t11" fill="#98bf86">│ 52% wk · 14% under (~73%)</text>
-  <text x="344" y="391" text-anchor="end" class="mono t11" fill="#5c5c62">⌘U</text>
+  <text x="30" y="416" class="mono t12" fill="#4e4e54">6</text>
+  <text x="44" y="416" class="mono t12" fill="#9a9a9e">Release notes &amp; changelog</text>
+  <text x="354" y="416" text-anchor="end" class="mono t12" fill="#5c9eff">✦</text>
 
-  <!-- Account 1: Claude 1 (hovered) -->
-  <rect x="12" y="401" width="340" height="22" rx="3" fill="#121214"/>
-  <text x="20" y="416" class="mono t12" fill="#da7756">◆</text>
-  <text x="30" y="416" class="mono t11" fill="#6e9694">1</text>
-  <!-- Bar track -->
-  <rect x="46" y="411" width="144" height="3" rx="1.5" fill="#26262a"/>
-  <rect x="46" y="411" width="76" height="3" rx="1.5" fill="#da7756"/>
-  <!-- Pacing tick (bright on hover) -->
-  <rect x="121" y="406" width="1.5" height="12" fill="#ececea"/>
-  <!-- Scoped lavender tick -->
-  <rect x="142" y="406" width="2" height="12" fill="#b2a0f0"/>
-  <text x="218" y="416" text-anchor="end" class="mono t11" fill="#b2a0f0">67%</text>
-  <text x="258" y="416" text-anchor="end" class="mono t11" fill="#5c5c62">—</text>
-  <text x="296" y="416" text-anchor="end" class="mono t11" fill="#e2e2e0">53%</text>
-  <text x="344" y="416" text-anchor="end" class="mono t11" fill="#848488">3d12h</text>
+  <text x="30" y="436" class="mono t12" fill="#4e4e54">7</text>
+  <text x="44" y="436" class="mono t12" fill="#9a9a9e">Webhook retry cleanup</text>
+  <text x="354" y="436" text-anchor="end" class="mono t12" fill="#da7756">◆</text>
 
-  <!-- Account 2: Claude 2 -->
-  <text x="20" y="438" class="mono t12" fill="#da7756">◆</text>
-  <text x="30" y="438" class="mono t11" fill="#d4a95f">2</text>
-  <rect x="46" y="433" width="144" height="3" rx="1.5" fill="#26262a"/>
-  <rect x="46" y="433" width="90" height="3" rx="1.5" fill="#da7756"/>
-  <rect x="116" y="428" width="1.5" height="12" fill="#76767a"/>
-  <rect x="145" y="428" width="2" height="12" fill="#b2a0f0"/>
-  <text x="218" y="438" text-anchor="end" class="mono t11" fill="#b2a0f0">69%</text>
-  <text x="258" y="438" text-anchor="end" class="mono t11" fill="#5c5c62">—</text>
-  <text x="296" y="438" text-anchor="end" class="mono t11" fill="#e2e2e0">62%</text>
-  <text x="344" y="438" text-anchor="end" class="mono t11" fill="#848488">3d17h</text>
+  <text x="30" y="456" class="mono t12" fill="#4e4e54">8</text>
+  <text x="44" y="456" class="mono t12" fill="#9a9a9e">Postgres connection pooling</text>
+  <text x="354" y="456" text-anchor="end" class="mono t12" fill="#d8d8d6">◇</text>
 
-  <!-- Account 3: Codex -->
-  <text x="20" y="460" class="mono t12" fill="#f2f2f0">◇</text>
-  <rect x="46" y="455" width="144" height="3" rx="1.5" fill="#26262a"/>
-  <rect x="46" y="455" width="36" height="3" rx="1.5" fill="#c4c4c2"/>
-  <rect x="108" y="450" width="1.5" height="12" fill="#76767a"/>
-  <text x="258" y="460" text-anchor="end" class="mono t11" fill="#5c5c62">—</text>
-  <text x="296" y="460" text-anchor="end" class="mono t11" fill="#e2e2e0">25%</text>
-  <text x="344" y="460" text-anchor="end" class="mono t11" fill="#848488">4d</text>
+  <!-- Intentional pure-black breathing space (y=466 to y=624) -->
 
-  <!-- Account 4: Antigravity -->
-  <text x="20" y="482" class="mono t12" fill="#5c9eff">✦</text>
-  <rect x="46" y="477" width="144" height="3" rx="1.5" fill="#26262a"/>
-  <rect x="46" y="477" width="15" height="3" rx="1.5" fill="#5c9eff"/>
-  <rect x="64" y="472" width="1.5" height="12" fill="#76767a"/>
-  <text x="258" y="482" text-anchor="end" class="mono t11" fill="#a8a8a6">10%</text>
-  <text x="296" y="482" text-anchor="end" class="mono t11" fill="#e2e2e0">9%</text>
-  <text x="344" y="482" text-anchor="end" class="mono t11" fill="#848488">6d11h</text>
+  <!-- ==================== USAGE CLUSTER (hairline + thin tracks) ==================== -->
+  <line x1="12" y1="634" x2="22" y2="634" stroke="#242428" stroke-width="1"/>
+  <text x="28" y="638" class="mono t11" fill="#848488">usage</text>
+  <line x1="68" y1="634" x2="250" y2="634" stroke="#242428" stroke-width="1"/>
+  <text x="266" y="638" text-anchor="end" class="mono t11" fill="#6e6e74">5h</text>
+  <line x1="274" y1="634" x2="294" y2="634" stroke="#242428" stroke-width="1"/>
+  <text x="312" y="638" text-anchor="end" class="mono t11" fill="#6e6e74">7d</text>
+  <text x="354" y="638" text-anchor="end" class="mono t11" fill="#6e6e74">reset</text>
+  <line x1="358" y1="634" x2="362" y2="634" stroke="#242428" stroke-width="1"/>
 
-  <!-- ==================== MACHINES (OMARCHY) ==================== -->
-  <line x1="12" y1="510" x2="352" y2="510" stroke="#242428" stroke-width="1"/>
-  <rect x="18" y="502" width="70" height="16" fill="#000000"/>
-  <text x="24" y="514" class="mono t11" fill="#848488">machines</text>
+  <!-- Claude #1 -->
+  <text x="16" y="658" class="mono t12" fill="#da7756">◆<tspan fill="#6e9694" font-size="10" dx="2">1</tspan></text>
+  <rect x="44" y="654" width="164" height="1.6" fill="#28282c"/>
+  <rect x="44" y="654" width="89" height="1.6" fill="#da7756"/>
+  <rect x="133" y="647" width="1.2" height="14" fill="#8c8c90"/>
+  <rect x="154" y="647" width="1.6" height="14" fill="#b2a0f0"/>
+  <text x="236" y="658" text-anchor="end" class="mono t11" fill="#b2a0f0">67%</text>
+  <text x="312" y="658" text-anchor="end" class="mono t11" fill="#e2e2e0">54%</text>
+  <text x="356" y="658" text-anchor="end" class="mono t11" fill="#7c7c82">3d11h</text>
+
+  <!-- Claude #2 -->
+  <text x="16" y="677" class="mono t12" fill="#da7756">◆<tspan fill="#d4a95f" font-size="10" dx="2">2</tspan></text>
+  <rect x="44" y="673" width="164" height="1.6" fill="#28282c"/>
+  <rect x="44" y="673" width="107" height="1.6" fill="#da7756"/>
+  <rect x="130" y="666" width="1.2" height="14" fill="#8c8c90"/>
+  <rect x="159" y="666" width="1.6" height="14" fill="#b2a0f0"/>
+  <text x="236" y="677" text-anchor="end" class="mono t11" fill="#b2a0f0">70%</text>
+  <text x="312" y="677" text-anchor="end" class="mono t11" fill="#e2e2e0">65%</text>
+  <text x="356" y="677" text-anchor="end" class="mono t11" fill="#7c7c82">3d16h</text>
+
+  <!-- Codex -->
+  <text x="16" y="696" class="mono t12" fill="#e8e8e6">◇</text>
+  <rect x="44" y="692" width="164" height="1.6" fill="#28282c"/>
+  <rect x="44" y="692" width="46" height="1.6" fill="#c8c8c6"/>
+  <rect x="123" y="685" width="1.2" height="14" fill="#8c8c90"/>
+  <text x="312" y="696" text-anchor="end" class="mono t11" fill="#e2e2e0">28%</text>
+  <text x="356" y="696" text-anchor="end" class="mono t11" fill="#7c7c82">3d23h</text>
+
+  <!-- Gemini / Antigravity -->
+  <text x="16" y="715" class="mono t12" fill="#5c9eff">✦</text>
+  <rect x="44" y="711" width="164" height="1.6" fill="#28282c"/>
+  <rect x="44" y="711" width="16" height="1.6" fill="#5c9eff"/>
+  <rect x="64" y="704" width="1.2" height="14" fill="#8c8c90"/>
+  <text x="272" y="715" text-anchor="end" class="mono t11" fill="#a8a8ac">13%</text>
+  <text x="312" y="715" text-anchor="end" class="mono t11" fill="#e2e2e0">10%</text>
+  <text x="356" y="715" text-anchor="end" class="mono t11" fill="#7c7c82">6d10h</text>
+
+  <!-- ==================== MACHINES BAR (balanced 1-row air) ==================== -->
+  <line x1="12" y1="742" x2="22" y2="742" stroke="#242428" stroke-width="1"/>
+  <text x="28" y="746" class="mono t11" fill="#848488">machines</text>
+  <line x1="90" y1="742" x2="362" y2="742" stroke="#242428" stroke-width="1"/>
 
   <!-- Active Mac row -->
-  <rect x="12" y="522" width="340" height="24" rx="3" fill="#161618"/>
-  <rect x="12" y="522" width="3" height="24" rx="1.5" fill="#9a9a9e"/>
-  <text x="26" y="538" class="mono b t12" fill="#e2e2e0">Mac</text>
-  <text x="328" y="538" text-anchor="end" class="mono t11" fill="#848488"><tspan fill="#ec7a70">1 needs you</tspan> · 5 sessions</text>
-  <circle cx="342" cy="534" r="3.5" fill="#98bf86"/>
+  <rect x="12" y="754" width="350" height="22" rx="2" fill="#161618"/>
+  <rect x="12" y="754" width="2.5" height="22" fill="#9a9a9e"/>
+  <text x="26" y="769" class="mono b t12" fill="#ececea">Mac</text>
+  <text x="342" y="769" text-anchor="end" class="mono t11" fill="#88888d">3 working · 7 sessions</text>
+  <circle cx="354" cy="765" r="3.4" fill="#98bf86"/>
 
-  <!-- Remote Nebula row -->
-  <text x="26" y="562" class="mono t12" fill="#9a9a9e">Nebula</text>
-  <text x="328" y="562" text-anchor="end" class="mono t11" fill="#848488">1 working · 1 session</text>
-  <circle cx="342" cy="558" r="3.5" fill="#98bf86"/>
+  <!-- Remote Linux Workstation row -->
+  <text x="26" y="791" class="mono t12" fill="#9a9a9e">Linux</text>
+  <text x="342" y="791" text-anchor="end" class="mono t11" fill="#68686e">1 working · 1 session</text>
+  <circle cx="354" cy="787" r="3.4" fill="#98bf86"/>
 
-  <!-- Footer -->
-  <text x="24" y="596" class="mono t11" fill="#848488">+ new   <tspan fill="#48484e">⌘N</tspan></text>
-  <text x="344" y="596" text-anchor="end" class="mono t11" fill="#848488">menu   «</text>
+  <!-- Bottom Footer -->
+  <text x="22" y="820" class="mono t12" fill="#9a9a9e">+ new   <tspan fill="#525258">⌘N</tspan></text>
+  <text x="354" y="820" text-anchor="end" class="mono t12" fill="#9a9a9e">menu   <tspan fill="#6e6e74">«</tspan></text>
 
-  <!-- ==================== MAIN TERMINAL PANE ==================== -->
-  <text x="392" y="42" class="mono t12" fill="#e2e2e0">~/dev/api-gateway <tspan fill="#8c8c90">feat/rate-limit-backoff</tspan> <tspan fill="#e2b964">●</tspan> <tspan fill="#98bf86">❯</tspan> <tspan fill="#9a9a9e">cca</tspan></text>
-  <text x="392" y="64" class="mono t11" fill="#68686e">claude #1 (53% 7d · 14% under pace)</text>
+  <!-- ==================== MAIN TERMINAL PANE (74.2% calm obsidian canvas) ==================== -->
+  <text x="404" y="42" class="mono b t14" fill="#ececea">What changed</text>
 
-  <text x="392" y="102" class="mono t13" fill="#da7756">◆</text>
-  <text x="410" y="102" class="mono b t13" fill="#ececea">Claude Code</text>
-  <text x="506" y="102" class="mono t12" fill="#7c7c82">opus-4.5 · account 1 · worktree/rate-limit</text>
+  <text x="404" y="76" class="mono t13" fill="#d4d4d2">1.  <tspan class="b" fill="#ececea">Provider-tinted stacked Braille velocity curve</tspan></text>
+  <text x="424" y="100" class="mono t12" fill="#b8b8ba">•  Each vertical band carries its provider's brand hue — <tspan fill="#e2e2e0">Claude</tspan> (<tspan fill="#da7756">#da7756</tspan>), <tspan fill="#e2e2e0">Gemini</tspan> (<tspan fill="#5c9eff">#5c9eff</tspan>),</text>
+  <text x="440" y="120" class="mono t12" fill="#b8b8ba">and <tspan fill="#e2e2e0">Codex</tspan> (<tspan fill="#dededc">#dededc</tspan>) — with a quiet inline legend on the velocity hairline rule.</text>
+  <text x="424" y="144" class="mono t12" fill="#b8b8ba">•  Smooth cosine interpolation on <tspan fill="#5c9eff">24h</tspan> turns hourly buckets into a continuous curve across</text>
+  <text x="440" y="164" class="mono t12" fill="#b8b8ba">all four timeframes using consistent <tspan fill="#5c9eff">/hr</tspan> velocity units.</text>
 
-  <line x1="392" y1="118" x2="1088" y2="118" stroke="#1c1c20" stroke-width="1"/>
+  <text x="404" y="198" class="mono t13" fill="#d4d4d2">2.  <tspan class="b" fill="#ececea">Timeframe-adaptive rhythm panel</tspan></text>
+  <text x="424" y="222" class="mono t12" fill="#b8b8ba">•  <tspan fill="#5c9eff">1</tspan> (<tspan fill="#5c9eff">24h</tspan>) → <tspan fill="#5c9eff">hourly rhythm</tspan>: 4-row 24-hour vertical pulse bars + active hours &amp; provider mix.</text>
+  <text x="424" y="244" class="mono t12" fill="#b8b8ba">•  <tspan fill="#5c9eff">2</tspan> (<tspan fill="#5c9eff">7d</tspan>)  → <tspan fill="#5c9eff">week rhythm</tspan>: 7-day × 12 two-hour block matrix with right-aligned daily totals.</text>
+  <text x="424" y="266" class="mono t12" fill="#b8b8ba">•  <tspan fill="#5c9eff">3</tspan> (<tspan fill="#5c9eff">30d</tspan>) → <tspan fill="#5c9eff">30d pulse</tspan>: full-width 30-day bar pulse tinted by each day's lead provider.</text>
+  <text x="424" y="288" class="mono t12" fill="#b8b8ba">•  <tspan fill="#5c9eff">4</tspan> (<tspan fill="#5c9eff">all</tspan>) → <tspan fill="#5c9eff">all activity</tspan>: full-history streak calendar with aligned month headers.</text>
 
-  <text x="392" y="148" class="mono t12" fill="#98bf86">✓</text>
-  <text x="410" y="148" class="mono t12" fill="#d4d4d2">Implemented jittered exponential backoff in <tspan fill="#e2e2e0">src/client/retry.rs</tspan></text>
+  <text x="404" y="322" class="mono t13" fill="#d4d4d2">3.  <tspan class="b" fill="#ececea">Verification</tspan></text>
+  <text x="424" y="346" class="mono t12" fill="#b8b8ba">•  Snapshot-verified across <tspan fill="#5c9eff">100×32</tspan>, <tspan fill="#5c9eff">136×42</tspan>, and <tspan fill="#5c9eff">176×48</tspan> with zero wrapping or clipping.</text>
+  <text x="424" y="368" class="mono t12" fill="#b8b8ba">•  All <tspan fill="#98bf86">413 client::shell::</tspan> unit tests passing in release mode.</text>
 
-  <text x="392" y="174" class="mono t12" fill="#98bf86">✓</text>
-  <text x="410" y="174" class="mono t12" fill="#d4d4d2">Added Retry-After header parsing &amp; circuit-breaker unit tests (14/14 passing)</text>
+  <!-- Subtle divider above user prompt & live progress -->
+  <line x1="404" y1="414" x2="880" y2="414" stroke="#222226" stroke-width="1"/>
 
-  <text x="392" y="200" class="mono t12" fill="#98bf86">✓</text>
-  <text x="410" y="200" class="mono t12" fill="#d4d4d2">Verified zero regressions across <tspan fill="#e2e2e0">cargo test --workspace</tspan></text>
+  <text x="404" y="446" class="mono t13" fill="#5c9eff">&gt;  <tspan fill="#d4d4d2">also wire Cmd+U and clicking the usage panel to open telemetry fullscreen with esc back</tspan></text>
 
-  <!-- Approval card inside pane -->
-  <rect x="392" y="232" width="696" height="126" rx="8" fill="#0b0b0d" stroke="#2a2a30" stroke-width="1"/>
-  <rect x="392" y="232" width="3" height="126" rx="1.5" fill="#ec7a70"/>
-  <text x="414" y="260" class="mono b t12" fill="#ec7a70">◉  Approval needed</text>
-  <text x="414" y="286" class="mono t12" fill="#e2e2e0">Run integration suite against staging Redis?</text>
-  <text x="414" y="308" class="mono t12" fill="#848488">$ cargo test --test rate_limit_integration -- --nocapture</text>
-  <text x="414" y="338" class="mono t12" fill="#98bf86">1. Allow once</text>
-  <text x="540" y="338" class="mono t12" fill="#9a9a9e">2. Always allow in this repo</text>
-  <text x="780" y="338" class="mono t12" fill="#68686e">3. Reject</text>
+  <text x="404" y="486" class="mono t12" fill="#8c8c90">○  Thought for 18s (Binding alt+u popup at 98% × 96% and wiring sidebar usage hit-rect…)</text>
+  <text x="404" y="510" class="mono t12" fill="#98bf86">●  <tspan fill="#d4d4d2">Edited 3 files (mouse.rs, usage.rs, config.toml)</tspan></text>
+  <text x="404" y="534" class="mono t12" fill="#98bf86">●  <tspan fill="#d4d4d2">Ran cargo test client::shell:: — 413 passed, 0 failed</tspan></text>
+  <text x="404" y="558" class="mono t12" fill="#e2b964">●  <tspan fill="#ececea">Building release binary…</tspan>  <tspan fill="#68686e">4s</tspan></text>
 
-  <!-- Subtle keyboard velocity hint strip at bottom of main pane -->
-  <line x1="392" y1="564" x2="1088" y2="564" stroke="#18181c" stroke-width="1"/>
-  <text x="392" y="592" class="mono t11" fill="#68686e">
-    <tspan fill="#b4b4b8">⌘J</tspan> next needs me   ·   <tspan fill="#b4b4b8">⌘⇧D</tspan> handled &amp; advance   ·   <tspan fill="#b4b4b8">⌘K</tspan> fuzzy jump   ·   <tspan fill="#b4b4b8">⌘\</tspan> icon rail   ·   <tspan fill="#b4b4b8">⌘U</tspan> telemetry
+  <text x="424" y="582" class="mono t12" fill="#848488">└  <tspan fill="#98bf86">●</tspan>  <tspan fill="#9a9a9e">Wire usage panel click hit-rect</tspan></text>
+  <text x="444" y="604" class="mono t12" fill="#98bf86">●  <tspan fill="#9a9a9e">Bind Cmd+U fullscreen popup</tspan></text>
+  <text x="444" y="626" class="mono t12" fill="#e2b964">●  <tspan fill="#e2e2e0">Verify release build &amp; reload client</tspan></text>
+
+  <!-- Bottom prompt bar (echoing the real Ghostty serenity) -->
+  <line x1="404" y1="744" x2="1408" y2="744" stroke="#202024" stroke-width="1"/>
+  <text x="404" y="772" class="mono t13" fill="#7c7c82">&gt;  <tspan fill="#d4d4d2">add hover pacing telemetry to every usage row</tspan></text>
+  <rect x="786" y="758" width="8" height="17" fill="#e2e2e0"/>
+  <line x1="404" y1="794" x2="1408" y2="794" stroke="#18181c" stroke-width="1"/>
+
+  <!-- Calm bottom status strip -->
+  <text x="404" y="820" class="mono t11" fill="#68686e">
+    <tspan fill="#b4b4b8">⌘J</tspan> next needs me   ·   <tspan fill="#b4b4b8">⌘⇧D</tspan> handled &amp; advance   ·   <tspan fill="#b4b4b8">⌘\</tspan> icon rail   ·   <tspan fill="#b4b4b8">⌘U</tspan> telemetry
+  </text>
+  <text x="1408" y="820" text-anchor="end" class="mono t11" fill="#7c7c82">
+    <tspan fill="#e2b964">auto</tspan>  ·  <tspan fill="#b4b4b8">Gemini 2.5 Pro</tspan>  ·  high
   </text>
 </svg>
