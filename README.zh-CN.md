@@ -1,3 +1,5 @@
+> **说明：** 本仓库是基于 [Herdr](https://github.com/herdrdev/herdr) (v0.9.5, Apache-2.0) 的独立社区分支 **Nucleonic**。请参阅 [`README.md`](./README.md) 了解 Nucleonic 的新增功能、交互式设置向导与安装方式。下方保留上游 Herdr 的中文文档供参考。
+
 # herdr
 
 

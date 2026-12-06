@@ -8,6 +8,12 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[derive(Default, Deserialize)]
 pub(super) struct Snapshot {
+    /// Versatile dynamic account list. When non-empty, renders these rows in order
+    /// (any providers, any count, optional custom icon/color/tag). When omitted or
+    /// empty, falls back to the fixed `claude` / `claude2` / `codex` / `antigravity`
+    /// fields below for backwards compatibility.
+    #[serde(default)]
+    accounts: Vec<AccountEntry>,
     #[serde(default)]
     codex: Provider,
     #[serde(default)]
@@ -16,6 +22,24 @@ pub(super) struct Snapshot {
     claude2: Option<Provider>,
     #[serde(default)]
     antigravity: Option<Provider>,
+}
+
+#[derive(Default, Deserialize)]
+struct AccountEntry {
+    /// Provider kind ("claude", "codex", "antigravity", "gemini", "opencode", "cursor", ...).
+    #[serde(default)]
+    provider: String,
+    /// Optional short 1-char tag beside the icon (e.g. "1", "2", "w").
+    #[serde(default)]
+    tag: Option<String>,
+    /// Optional custom icon glyph (overrides the built-in provider glyph).
+    #[serde(default)]
+    icon: Option<String>,
+    /// Optional custom `#rrggbb` brand colour (overrides the built-in provider colour).
+    #[serde(default)]
+    color: Option<String>,
+    #[serde(flatten)]
+    data: Provider,
 }
 
 #[derive(Default, Deserialize)]
@@ -62,21 +86,20 @@ impl Usage {
         if cfg!(test) {
             return Self::default();
         }
-        let Some(command) = std::env::var_os("HERDR_USAGE_COMMAND") else {
+        let Some(command) = std::env::var_os("NUCLEONIC_USAGE_COMMAND")
+            .or_else(|| std::env::var_os("HERDR_USAGE_COMMAND"))
+        else {
             return Self::default();
         };
         let (sender, receiver) = mpsc::channel();
         let (stop, stopped) = mpsc::channel();
         std::thread::spawn(move || {
             loop {
-                // The installed collector has bounded network/process timeouts and
-                // shares a one-minute cache across attached clients.
-                if let Ok(output) = std::process::Command::new(&command).output() {
-                    if output.status.success() {
-                        if let Ok(snapshot) = serde_json::from_slice(&output.stdout) {
-                            if sender.send(snapshot).is_err() {
-                                break;
-                            }
+                // Bound collector execution so a hung custom script never stalls updates.
+                if let Some(stdout) = run_collector_bounded(&command, Duration::from_secs(12)) {
+                    if let Ok(snapshot) = serde_json::from_slice(&stdout) {
+                        if sender.send(snapshot).is_err() {
+                            break;
                         }
                     }
                 }
@@ -141,6 +164,48 @@ impl ClientShellState {
     }
 }
 
+fn run_collector_bounded(command: &std::ffi::OsStr, timeout: Duration) -> Option<Vec<u8>> {
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+
+    let mut child = Command::new(command)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut stdout = child.stdout.take()?;
+    let reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stdout.by_ref().take(256 * 1024).read_to_end(&mut buf);
+        buf
+    });
+    let deadline = Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let buf = reader.join().ok()?;
+                return status.success().then_some(buf);
+            }
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = reader.join();
+                    return None;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = reader.join();
+                return None;
+            }
+        }
+    }
+}
+
 /// Compact reset countdown: "3h20m", "1d3h", "45m".
 fn short_countdown(seconds: u64) -> String {
     let minutes = seconds.div_ceil(60);
@@ -164,14 +229,49 @@ const CLAUDE2_TAG_RGB: (u8, u8, u8) = (212, 169, 95);
 // Codex uses a white logo, so keep its bar neutral grey.
 const CODEX_RGB: (u8, u8, u8) = (196, 196, 194);
 const ANTIGRAVITY_RGB: (u8, u8, u8) = (92, 158, 255);
+const OPENCODE_RGB: (u8, u8, u8) = (207, 207, 207);
+const CURSOR_RGB: (u8, u8, u8) = (127, 181, 181);
+const DEFAULT_RGB: (u8, u8, u8) = (176, 176, 174);
 /// A per-model weekly limit shares its account's line: a tick on the bar and a
 /// percentage, both in this lavender, so it never reads as the account's own bar.
 const SCOPED_RGB: (u8, u8, u8) = (178, 160, 240);
 
+fn use_custom_pua_icons() -> bool {
+    !cfg!(test)
+        && (std::env::var("NUCLEONIC_CUSTOM_ICONS").as_deref() == Ok("1")
+            || std::env::var("HERDR_CUSTOM_ICONS").as_deref() == Ok("1"))
+}
+
+fn provider_visual(provider: &str, custom_pua: bool) -> (&'static str, (u8, u8, u8)) {
+    match provider.trim().to_ascii_lowercase().as_str() {
+        "claude" | "anthropic" => (if custom_pua { "\u{f5003}" } else { "◆" }, CLAUDE_RGB),
+        "codex" | "openai" => (if custom_pua { "\u{f5002}" } else { "◇" }, CODEX_RGB),
+        "antigravity" | "agy" | "antigravity-cli" | "gemini" => (
+            if custom_pua { "\u{f5005}" } else { "✦" },
+            ANTIGRAVITY_RGB,
+        ),
+        "opencode" => (if custom_pua { "\u{f5004}" } else { "◈" }, OPENCODE_RGB),
+        "cursor" => ("▸", CURSOR_RGB),
+        _ => ("●", DEFAULT_RGB),
+    }
+}
+
+fn parse_hex_rgb(raw: &str) -> Option<(u8, u8, u8)> {
+    let hex = raw.trim().strip_prefix('#')?;
+    if hex.len() != 6 {
+        return None;
+    }
+    let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
+    let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
+    let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+    Some((r, g, b))
+}
+
 struct AccountRow<'a> {
-    icon: &'static str,
+    icon: &'a str,
     icon_rgb: (u8, u8, u8),
-    tag: Option<(&'static str, (u8, u8, u8))>,
+    is_white_icon: bool,
+    tag: Option<(&'a str, (u8, u8, u8))>,
     provider: &'a Provider,
 }
 
@@ -235,35 +335,81 @@ pub(super) fn render(buffer: &mut Buffer, area: Rect, usage: &Usage, palette: &P
     if !usage.enabled || area.width < 28 {
         return area;
     }
-    let has_claude2 = usage.snapshot.claude2.is_some();
-    let mut rows = Vec::with_capacity(4);
-    rows.push(AccountRow {
-        icon: "\u{f5003}",
-        icon_rgb: CLAUDE_RGB,
-        tag: has_claude2.then_some(("1", CLAUDE1_TAG_RGB)),
-        provider: &usage.snapshot.claude,
-    });
-    if let Some(claude2) = usage.snapshot.claude2.as_ref() {
+    let custom_pua = use_custom_pua_icons();
+    let mut rows: Vec<AccountRow<'_>> = Vec::with_capacity(6);
+    if !usage.snapshot.accounts.is_empty() {
+        for (idx, account) in usage.snapshot.accounts.iter().enumerate() {
+            let (default_icon, default_rgb) = provider_visual(&account.provider, custom_pua);
+            let icon = account
+                .icon
+                .as_deref()
+                .filter(|v| !v.is_empty())
+                .unwrap_or(default_icon);
+            let icon_rgb = account
+                .color
+                .as_deref()
+                .and_then(parse_hex_rgb)
+                .unwrap_or(default_rgb);
+            let is_white_icon = account.provider.eq_ignore_ascii_case("codex")
+                || account.provider.eq_ignore_ascii_case("openai");
+            let tag_rgb = if idx % 2 == 0 {
+                CLAUDE1_TAG_RGB
+            } else {
+                CLAUDE2_TAG_RGB
+            };
+            let tag = account
+                .tag
+                .as_deref()
+                .and_then(|v| {
+                    let ch = v.trim().chars().next()?;
+                    Some(&v.trim()[..ch.len_utf8()])
+                })
+                .map(|t| (t, tag_rgb));
+            rows.push(AccountRow {
+                icon,
+                icon_rgb,
+                is_white_icon,
+                tag,
+                provider: &account.data,
+            });
+        }
+    } else {
+        let has_claude2 = usage.snapshot.claude2.is_some();
+        let (claude_icon, _) = provider_visual("claude", custom_pua);
+        let (codex_icon, _) = provider_visual("codex", custom_pua);
+        let (agy_icon, _) = provider_visual("antigravity", custom_pua);
         rows.push(AccountRow {
-            icon: "\u{f5003}",
+            icon: claude_icon,
             icon_rgb: CLAUDE_RGB,
-            tag: Some(("2", CLAUDE2_TAG_RGB)),
-            provider: claude2,
+            is_white_icon: false,
+            tag: has_claude2.then_some(("1", CLAUDE1_TAG_RGB)),
+            provider: &usage.snapshot.claude,
         });
-    }
-    rows.push(AccountRow {
-        icon: "\u{f5002}",
-        icon_rgb: CODEX_RGB,
-        tag: None,
-        provider: &usage.snapshot.codex,
-    });
-    if let Some(agy) = usage.snapshot.antigravity.as_ref() {
+        if let Some(claude2) = usage.snapshot.claude2.as_ref() {
+            rows.push(AccountRow {
+                icon: claude_icon,
+                icon_rgb: CLAUDE_RGB,
+                is_white_icon: false,
+                tag: Some(("2", CLAUDE2_TAG_RGB)),
+                provider: claude2,
+            });
+        }
         rows.push(AccountRow {
-            icon: "\u{f5005}",
-            icon_rgb: ANTIGRAVITY_RGB,
+            icon: codex_icon,
+            icon_rgb: CODEX_RGB,
+            is_white_icon: true,
             tag: None,
-            provider: agy,
+            provider: &usage.snapshot.codex,
         });
+        if let Some(agy) = usage.snapshot.antigravity.as_ref() {
+            rows.push(AccountRow {
+                icon: agy_icon,
+                icon_rgb: ANTIGRAVITY_RGB,
+                is_white_icon: false,
+                tag: None,
+                provider: agy,
+            });
+        }
     }
 
     // 1 top rule (carrying "usage", banked resets, and 5h / 7d / reset headers) + 1 row per
@@ -314,13 +460,10 @@ pub(super) fn render(buffer: &mut Buffer, area: Rect, usage: &Usage, palette: &P
         faint,
     );
     put_text(buffer, panel.x + 1, panel.y, 7, " usage ", dim);
-    if let Some(banked) = usage
-        .snapshot
-        .codex
-        .banked_resets
-        .as_ref()
-        .filter(|r| r.available_count > 0)
-    {
+    let banked_source = rows
+        .iter()
+        .find_map(|r| r.provider.banked_resets.as_ref().filter(|b| b.available_count > 0));
+    if let Some(banked) = banked_source {
         let n = banked.available_count;
         let soon = banked
             .next_expiry
@@ -355,7 +498,7 @@ pub(super) fn render(buffer: &mut Buffer, area: Rect, usage: &Usage, palette: &P
         // Only age greys a row so transient refresh failures do not flicker the panel.
         let stale = provider.checked_at > 0 && age > 900;
 
-        let icon_color = if row.icon == "\u{f5002}" {
+        let icon_color = if row.is_white_icon {
             ratatui::style::Color::White
         } else {
             shade(row.icon_rgb, 1.0)
@@ -717,5 +860,42 @@ mod tests {
         // Stale readings show "stale"
         let (lines, _) = usage_lines(&data, now + 3600, 40);
         assert!(lines[1].contains("stale"), "{}", lines[1]);
+    }
+
+    #[test]
+    fn dynamic_accounts_list_supports_arbitrary_providers_and_custom_colors() {
+        let now: u64 = 1_000_000;
+        let data = serde_json::json!({
+            "accounts": [
+                {
+                    "provider": "claude",
+                    "tag": "w",
+                    "checked_at": now,
+                    "windows": [{"minutes": 10080, "used_percent": 42.0, "resets_at": now + 2 * 86400}]
+                },
+                {
+                    "provider": "cursor",
+                    "color": "#7fb5b5",
+                    "checked_at": now,
+                    "windows": [{"minutes": 10080, "used_percent": 19.0, "resets_at": now + 5 * 86400}]
+                },
+                {
+                    "provider": "custom",
+                    "icon": "★",
+                    "color": "#e2b964",
+                    "checked_at": now,
+                    "windows": [
+                        {"minutes": 300, "used_percent": 11.0, "resets_at": now + 3600},
+                        {"minutes": 10080, "used_percent": 33.0, "resets_at": now + 6 * 86400}
+                    ]
+                }
+            ]
+        })
+        .to_string();
+        let (lines, rest) = usage_lines(&data, now, 48);
+        assert_eq!(rest.height, 30 - 4, "rule + 3 dynamic accounts");
+        assert!(lines[1].contains("◆") && lines[1].contains("w") && lines[1].contains("42%"));
+        assert!(lines[2].contains("▸") && lines[2].contains("19%"));
+        assert!(lines[3].contains("★") && lines[3].contains("11%") && lines[3].contains("33%"));
     }
 }

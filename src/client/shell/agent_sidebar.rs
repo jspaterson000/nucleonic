@@ -586,23 +586,23 @@ pub(super) fn agent_row(
     // Provider logos always keep their brand colour. A space followed by the model
     // name ("󵀃 opus", "󵀃 sonnet", "󵀅 pro") lets Ghostty draw the icon at full width
     // and tints the model word in a soft version of the logo's brand colour.
+    // Falls back to crisp universal Unicode glyphs when no `$agent_icon` token is set.
     let model_name = tokens
         .get("model")
         .map(|v| v.trim().to_ascii_lowercase())
         .filter(|v| !v.is_empty());
-    let glyph = tokens.get("agent_icon").filter(|v| !v.is_empty()).cloned();
+    let default_glyph = agent
+        .agent
+        .as_deref()
+        .and_then(default_agent_glyph)
+        .map(str::to_owned);
+    let glyph = tokens
+        .get("agent_icon")
+        .filter(|v| !v.is_empty())
+        .cloned()
+        .or(default_glyph);
     let agent_icons = glyph.as_ref().map(|glyph| {
-        let color = if glyph.contains('\u{f5003}') {
-            Color::Rgb(218, 119, 86) // Claude
-        } else if glyph.contains('\u{f5002}') {
-            Color::Rgb(242, 242, 240) // Codex
-        } else if glyph.contains('\u{f5004}') {
-            Color::Rgb(207, 207, 207) // OpenCode
-        } else if glyph.contains('\u{f5005}') {
-            Color::Rgb(92, 158, 255) // Antigravity
-        } else {
-            config.palette.subtext0
-        };
+        let color = icon_brand_color(glyph, agent.agent.as_deref(), config.palette.subtext0);
         AgentIcon {
             glyph: glyph.clone(),
             color,
@@ -725,6 +725,44 @@ pub(super) fn session_row(
         }
     }
     Some(lead)
+}
+
+/// Universal Unicode provider glyph fallback when no custom `$agent_icon` token is set.
+fn default_agent_glyph(agent: &str) -> Option<&'static str> {
+    match agent.trim().to_ascii_lowercase().as_str() {
+        "claude" | "claude-code" => Some("◆"),
+        "codex" | "openai-codex" => Some("◇"),
+        "agy" | "antigravity" | "antigravity-cli" | "gemini" => Some("✦"),
+        "opencode" => Some("◈"),
+        "cursor" => Some("▸"),
+        _ => None,
+    }
+}
+
+/// Brand colour for either a custom PUA logo glyph or a universal Unicode provider glyph.
+fn icon_brand_color(glyph: &str, agent: Option<&str>, fallback: Color) -> Color {
+    if glyph.contains('\u{f5003}') || glyph == "◆" {
+        Color::Rgb(218, 119, 86) // Claude
+    } else if glyph.contains('\u{f5002}') || glyph == "◇" {
+        Color::Rgb(242, 242, 240) // Codex
+    } else if glyph.contains('\u{f5004}') || glyph == "◈" {
+        Color::Rgb(207, 207, 207) // OpenCode
+    } else if glyph.contains('\u{f5005}') || glyph == "✦" {
+        Color::Rgb(92, 158, 255) // Antigravity / Gemini
+    } else if glyph == "▸" {
+        Color::Rgb(127, 181, 181) // Cursor
+    } else if let Some(kind) = agent {
+        match kind.trim().to_ascii_lowercase().as_str() {
+            "claude" | "claude-code" => Color::Rgb(218, 119, 86),
+            "codex" | "openai-codex" => Color::Rgb(242, 242, 240),
+            "agy" | "antigravity" | "antigravity-cli" | "gemini" => Color::Rgb(92, 158, 255),
+            "opencode" => Color::Rgb(207, 207, 207),
+            "cursor" => Color::Rgb(127, 181, 181),
+            _ => fallback,
+        }
+    } else {
+        fallback
+    }
 }
 
 /// Soften an RGB colour slightly so the model word reads in the same brand

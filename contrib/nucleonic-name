@@ -1,0 +1,389 @@
+#!/usr/bin/env python3
+"""Short, calm 2-4 word session namer for Nucleonic.
+
+Reads recent turns from Claude Code (~/.claude/projects) or Codex (~/.codex/sessions)
+JSONL transcripts and maintains a local JSON cache of clean task titles:
+  - Plain sentence case, 2-4 words (e.g. "API rate limits", "Sidebar scroll fix")
+  - No "Subject: job" colons or generic filler ("Continuing previous conversation", "Plan")
+  - Strips XML wrappers such as <task-notification>...</task-notification>
+
+Privacy:
+  - Runs 100% locally by default using a fast heuristic extractor.
+  - Optional LLM titling via `claude -p --model haiku` is strictly OPT-IN:
+    set `NUCLEONIC_NAME_LLM=1` to enable it (note: that sends short excerpts of
+    local Claude/Codex prompts to Anthropic via the Claude CLI).
+
+Supports manual overrides for right-click Rename / Re-title:
+  nucleonic-name set <session_id> <title>
+  nucleonic-name clear <session_id>
+  nucleonic-name get <session_id>
+  nucleonic-name refresh [--limit N]
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+CACHE_PATH = Path(
+    os.environ.get("NUCLEONIC_NAMES_CACHE")
+    or Path.home() / ".cache" / "nucleonic" / "session-names.json"
+)
+UUID_TAIL_RE = re.compile(
+    r"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$",
+    re.IGNORECASE,
+)
+XML_BLOCK_RE = re.compile(r"<[a-zA-Z][\w-]*\b[^>]*>.*?</[a-zA-Z][\w-]*>", re.DOTALL)
+XML_TAG_RE = re.compile(r"</?[a-zA-Z][\w-]*\b[^>]*>")
+GENERIC_BAD_RE = re.compile(
+    r"^(continuing\b|resume\b|resuming\b|new\s+(chat|session)\b|untitled\b|task\b|session\b|plan\b)",
+    re.IGNORECASE,
+)
+FILLER_WORDS = {
+    "please",
+    "can",
+    "could",
+    "would",
+    "help",
+    "me",
+    "i",
+    "we",
+    "want",
+    "need",
+    "to",
+    "let",
+    "lets",
+    "let's",
+    "just",
+    "the",
+    "a",
+    "an",
+    "my",
+    "our",
+    "this",
+    "that",
+    "with",
+    "for",
+    "in",
+    "on",
+    "of",
+    "and",
+    "or",
+    "is",
+    "are",
+    "be",
+    "it",
+    "so",
+    "now",
+    "also",
+    "hey",
+    "hi",
+    "hello",
+    "ok",
+    "okay",
+    "yes",
+    "no",
+    "thanks",
+}
+RETITLE_COOLDOWN_S = 15 * 60
+
+
+def load_cache() -> dict[str, dict[str, Any]]:
+    try:
+        data = json.loads(CACHE_PATH.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_cache(data: dict[str, dict[str, Any]]) -> None:
+    CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path_tmp = CACHE_PATH.with_suffix(f".tmp.{os.getpid()}")
+    path_tmp.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    os.replace(tmp, CACHE_PATH)
+
+
+def extract_session_id(stem: str) -> str:
+    """Extract UUID from Codex `rollout-<timestamp>-<uuid>` or return plain stem."""
+    m = UUID_TAIL_RE.search(stem)
+    return m.group(1).lower() if m else stem
+
+
+def strip_noise(text: str) -> str:
+    text = XML_BLOCK_RE.sub(" ", text)
+    text = XML_TAG_RE.sub(" ", text)
+    text = re.sub(r"```.*?```", " ", text, flags=re.DOTALL)
+    text = re.sub(r"https?://\S+", " ", text)
+    text = re.sub(r"\s+", " ", text).strip()
+    return text
+
+
+def clean_title(raw: str) -> str:
+    text = raw.strip().strip("\"'`*_")
+    text = text.splitlines()[0].strip() if text else ""
+    if ":" in text and len(text.split(":", 1)[0].split()) <= 3:
+        text = text.replace(":", " ")
+    text = re.sub(r"\s+", " ", text).strip(" .,-—:")
+    words = text.split()
+    if len(words) > 2 and words[-1].lower() == "plan":
+        words = words[:-1]
+    words = words[:4]
+    if not words:
+        return ""
+    title = " ".join(words)
+    if GENERIC_BAD_RE.match(title):
+        return ""
+    return title[0].upper() + title[1:]
+
+
+def heuristic_title(messages: list[str]) -> str:
+    for msg in messages:
+        cleaned = strip_noise(msg)
+        if not cleaned or GENERIC_BAD_RE.match(cleaned):
+            continue
+        tokens = re.findall(r"[A-Za-z0-9][A-Za-z0-9._+-]*", cleaned)
+        picked: list[str] = []
+        for tok in tokens:
+            if tok.lower() in FILLER_WORDS:
+                continue
+            if len(tok) > 22:
+                continue
+            picked.append(tok)
+            if len(picked) == 4:
+                break
+        if len(picked) >= 2:
+            return clean_title(" ".join(picked))
+    return ""
+
+
+def llm_title(messages: list[str]) -> str:
+    # Strictly opt-in: never send transcript text to an external model by default.
+    if os.environ.get("NUCLEONIC_NAME_LLM", "0") != "1":
+        return ""
+    snippet = "\n".join(f"- {strip_noise(m)[:240]}" for m in messages[:4] if strip_noise(m))
+    if not snippet:
+        return ""
+    prompt = (
+        "Write a plain 2 to 4 word sidebar title for this coding session.\n"
+        "Rules: sentence case, no colon, no quotes, no trailing period, "
+        "no generic words like 'Continuing previous conversation' or 'Plan'.\n"
+        f"Messages:\n{snippet}\nTitle:"
+    )
+
+    claude_bin = shutil.which("claude")
+    if claude_bin:
+        try:
+            res = subprocess.run(
+                [claude_bin, "-p", "--model", "haiku", "--no-session-persistence", prompt],
+                capture_output=True,
+                text=True,
+                timeout=12,
+                check=False,
+            )
+            if res.returncode == 0:
+                title = clean_title(res.stdout)
+                if title:
+                    return title
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return ""
+
+
+def read_claude_user_messages(jsonl_path: Path) -> list[str]:
+    messages: list[str] = []
+    try:
+        with jsonl_path.open("r", encoding="utf-8", errors="ignore") as fh:
+            for line in fh:
+                if '"type":"user"' not in line and '"type": "user"' not in line:
+                    continue
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                msg = row.get("message") or {}
+                content = msg.get("content")
+                if isinstance(content, str):
+                    text = content
+                elif isinstance(content, list):
+                    text = " ".join(
+                        str(block.get("text") or "")
+                        for block in content
+                        if isinstance(block, dict) and block.get("type") == "text"
+                    )
+                else:
+                    continue
+                cleaned = strip_noise(text)
+                if len(cleaned) >= 8:
+                    messages.append(cleaned)
+                    if len(messages) >= 5:
+                        break
+    except OSError:
+        return []
+    return messages
+
+
+def read_codex_user_messages(jsonl_path: Path) -> list[str]:
+    messages: list[str] = []
+    try:
+        with jsonl_path.open("r", encoding="utf-8", errors="ignore") as fh:
+            for line in fh:
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                payload = row.get("payload") if isinstance(row, dict) else None
+                if not isinstance(payload, dict):
+                    continue
+                if payload.get("role") != "user":
+                    continue
+                content = payload.get("content")
+                if isinstance(content, str):
+                    text = content
+                elif isinstance(content, list):
+                    text = " ".join(
+                        str(block.get("text") or "")
+                        for block in content
+                        if isinstance(block, dict)
+                    )
+                else:
+                    continue
+                cleaned = strip_noise(text)
+                if len(cleaned) >= 8:
+                    messages.append(cleaned)
+                    if len(messages) >= 5:
+                        break
+    except OSError:
+        return []
+    return messages
+
+
+def discover_recent_transcripts(limit: int = 24) -> list[tuple[str, str, Path, float]]:
+    found: list[tuple[str, str, Path, float]] = []
+    claude_dir = Path.home() / ".claude" / "projects"
+    if claude_dir.is_dir():
+        for path in claude_dir.glob("*/*.jsonl"):
+            try:
+                found.append(("claude", extract_session_id(path.stem), path, path.stat().st_mtime))
+            except OSError:
+                continue
+
+    codex_dir = Path.home() / ".codex" / "sessions"
+    if codex_dir.is_dir():
+        for path in codex_dir.rglob("*.jsonl"):
+            try:
+                found.append(("codex", extract_session_id(path.stem), path, path.stat().st_mtime))
+            except OSError:
+                continue
+
+    found.sort(key=lambda item: item[3], reverse=True)
+    return found[:limit]
+
+
+def refresh_names(limit: int = 16) -> int:
+    cache = load_cache()
+    now = time.time()
+    processed = 0
+    max_per_run = 4 if os.environ.get("NUCLEONIC_NAME_LLM", "0") == "1" else limit
+
+    for kind, session_id, path, mtime in discover_recent_transcripts(limit=limit):
+        if processed >= max_per_run:
+            break
+        existing = cache.get(session_id)
+        if isinstance(existing, dict):
+            if existing.get("source") == "user":
+                continue
+            updated_at = float(existing.get("updated_at") or 0.0)
+            # Once titled, never churn on every write; at most refresh once after cooldown
+            # if the first title was generated from a single prompt.
+            if existing.get("title"):
+                if int(existing.get("prompt_count") or 2) >= 2:
+                    continue
+                if now - updated_at < RETITLE_COOLDOWN_S:
+                    continue
+
+        messages = (
+            read_claude_user_messages(path)
+            if kind == "claude"
+            else read_codex_user_messages(path)
+        )
+        if not messages:
+            continue
+        title = llm_title(messages) or heuristic_title(messages)
+        if not title:
+            continue
+        cache[session_id] = {
+            "title": title,
+            "source": "auto",
+            "prompt_count": len(messages),
+            "mtime": mtime,
+            "updated_at": int(now),
+        }
+        # Persist incrementally so a timeout never discards already-computed titles.
+        save_cache(cache)
+        processed += 1
+    return 0
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) < 2 or argv[1] in ("-h", "--help"):
+        print(
+            "Usage:\n"
+            "  nucleonic-name refresh [--limit N]\n"
+            "  nucleonic-name get <session_id>\n"
+            "  nucleonic-name set <session_id> <title>\n"
+            "  nucleonic-name clear <session_id>"
+        )
+        return 0
+
+    cmd = argv[1]
+    if cmd == "refresh":
+        limit = 16
+        if "--limit" in argv:
+            idx = argv.index("--limit")
+            if idx + 1 < len(argv):
+                try:
+                    limit = max(1, int(argv[idx + 1]))
+                except ValueError:
+                    pass
+        return refresh_names(limit=limit)
+
+    if cmd == "get" and len(argv) >= 3:
+        entry = load_cache().get(argv[2])
+        if isinstance(entry, dict) and entry.get("title"):
+            print(entry["title"])
+        return 0
+
+    if cmd == "set" and len(argv) >= 4:
+        session_id = argv[2]
+        title = " ".join(argv[3:]).strip()
+        if title:
+            cache = load_cache()
+            cache[session_id] = {
+                "title": title,
+                "source": "user",
+                "updated_at": int(time.time()),
+            }
+            save_cache(cache)
+        return 0
+
+    if cmd == "clear" and len(argv) >= 3:
+        session_id = argv[2]
+        cache = load_cache()
+        if session_id in cache:
+            del cache[session_id]
+            save_cache(cache)
+        return 0
+
+    print(f"Unknown command: {cmd}", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv))

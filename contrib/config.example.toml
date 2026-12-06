@@ -1,0 +1,82 @@
+# Nucleonic configuration example (built on Herdr)
+# Copy to ~/.config/herdr/config.toml or generate interactively with `nucleonic setup`.
+
+onboarding = false
+
+[theme]
+name = "terminal"
+
+[theme.custom]
+# Pure-black canvas: colour belongs to status and provider icons.
+panel_bg = "#000000"
+sidebar_bg = "#000000"
+active_row_bg = "#161618"
+selection_bg = "#26262a"
+surface0 = "#1b1b1d"
+surface1 = "#29292c"
+surface_dim = "#242426"
+mauve = "#b6b6b4"
+accent = "#9a9a9e"
+text = "#e2e2e0"
+subtext0 = "#b6b6b4"
+overlay0 = "#949494"
+overlay1 = "#bcbcbc"
+blue = "#e2e2e0"
+green = "#98bf86"
+yellow = "#e2b964"
+red = "#ec7a70"
+teal = "#7fb5b5"
+peach = "#da987b"
+
+[terminal]
+new_cwd = "follow"
+
+[keys]
+prefix = "ctrl+space"
+reload_config = "prefix+q"
+help = "prefix+?"
+detach = "prefix+d"
+copy_mode = "prefix+["
+split_horizontal = ["prefix+h", "alt+enter"]
+split_vertical = ["prefix+v", "alt+shift+enter"]
+close_pane = ["prefix+x", "alt+esc"]
+zoom = "prefix+z"
+last_pane = "prefix+;"
+previous_agent = "alt+up"
+next_agent = "alt+down"
+focus_agent = "alt+1..9"
+
+[ui]
+hide_tab_bar_when_single_tab = true
+accent = "#9a9a9e"
+agent_panel_sort = "priority"
+agent_panel_scope = "all"
+status_indicators = "symbols"
+pane_gaps = false
+pane_outer_borders = false
+pane_scrollbars = false
+confirm_close = true
+prompt_new_tab_name = false
+mouse_capture = true
+sidebar_width = 48
+sidebar_max_width = 60
+
+[ui.sidebar.spaces]
+rows = [["state_icon", "workspace"]]
+
+[ui.sidebar.agents]
+row_gap = 1
+rows = [
+  ["state_icon", "$session_title"],
+  [
+    { token = "state_text", bold = false, rules = [{ equals = "needs me", fg = "#ec7a70", bold = false }, { equals = "done", fg = "#98bf86" }, { equals = "working", fg = "#b6b6b4" }, { equals = "idle", hide = true }, { equals = "unknown", hide = true }] },
+    { token = "$agent_icon", fg = "#b6b6b4" },
+  ],
+  [
+    { token = "$pr", fg = "#ec7a70", bold = false },
+  ],
+]
+
+[ui.toast]
+delivery = "system"
+delay_seconds = 3

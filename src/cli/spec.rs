@@ -30,6 +30,7 @@ pub(super) fn command() -> Command {
                 .help("Print version and exit"),
         )
         .subcommand(completion::command())
+        .subcommand(setup_command())
         .subcommand(update_command())
         .subcommand(status_command())
         .subcommand(config_command())
@@ -111,6 +112,13 @@ fn write_requested_help(
     selected.write_long_help(&mut *output)?;
     writeln!(output)?;
     Ok(true)
+}
+
+fn setup_command() -> Command {
+    Command::new("setup")
+        .about("Launch the interactive Nucleonic terminal setup wizard")
+        .arg(flag("defaults").help("Write recommended Nucleonic defaults without launching the TUI"))
+        .arg(flag("print-config").help("Print the generated config.toml to stdout and exit"))
 }
 
 fn update_command() -> Command {

@@ -1,0 +1,298 @@
+#!/usr/bin/env python3
+"""Metadata & model-badge publisher for Nucleonic's agent-first sidebar.
+
+Polls `herdr api snapshot` and publishes pane metadata tokens via
+`pane report-metadata`:
+  - `agent_icon`:    provider glyph (crisp Unicode by default, or PUA with NUCLEONIC_CUSTOM_ICONS=1)
+  - `model`:         short public model label (e.g. "opus", "sonnet", "gpt-5.4", "gemini-2.5")
+  - `session_title`: short 2-4 word task title from `nucleonic-name` (respects right-click Rename/Re-title)
+
+Run once with `--once` or continuously as a background daemon (default).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+CACHE_PATH = Path(
+    os.environ.get("NUCLEONIC_NAMES_CACHE")
+    or Path.home() / ".cache" / "nucleonic" / "session-names.json"
+)
+SOURCE_ID = "nucleonic-titles"
+TTL_MS = 30_000
+REFRESH_S = 10.0
+
+
+def safe_float(value: Any, default: float) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
+POLL_SECONDS = max(2.0, safe_float(os.environ.get("NUCLEONIC_TITLES_POLL", "4.0"), 4.0))
+NAME_REFRESH_SECONDS = max(
+    15.0, safe_float(os.environ.get("NUCLEONIC_NAME_REFRESH", "30.0"), 30.0)
+)
+
+UNICODE_GLYPHS = {
+    "claude": "◆",
+    "codex": "◇",
+    "antigravity": "✦",
+    "agy": "✦",
+    "antigravity-cli": "✦",
+    "gemini": "✦",
+    "opencode": "◈",
+    "cursor": "▸",
+}
+
+# Matches src/client/shell/agent_sidebar.rs and src/client/shell/usage.rs.
+CUSTOM_PUA_GLYPHS = {
+    "claude": "\U000f5003",
+    "codex": "\U000f5002",
+    "antigravity": "\U000f5005",
+    "agy": "\U000f5005",
+    "antigravity-cli": "\U000f5005",
+    "gemini": "\U000f5005",
+    "opencode": "\U000f5004",
+    "cursor": "▸",
+}
+
+
+def use_custom_icons() -> bool:
+    return (
+        os.environ.get("NUCLEONIC_CUSTOM_ICONS") == "1"
+        or os.environ.get("HERDR_CUSTOM_ICONS") == "1"
+    )
+
+
+def provider_glyph(kind: str) -> str:
+    table = CUSTOM_PUA_GLYPHS if use_custom_icons() else UNICODE_GLYPHS
+    return table.get(kind.lower(), "●")
+
+
+def short_model_label(raw: str) -> str:
+    lower = raw.strip().lower()
+    if not lower:
+        return ""
+    for prefix in ("anthropic/", "openai/", "google/"):
+        if lower.startswith(prefix):
+            lower = lower[len(prefix) :]
+    if "opus" in lower:
+        return "opus"
+    if "sonnet" in lower:
+        return "sonnet"
+    if "haiku" in lower:
+        return "haiku"
+    if lower.startswith("gpt-"):
+        return lower[:10]
+    if lower.startswith("o1") or lower.startswith("o3") or lower.startswith("o4"):
+        return lower.split("-", 1)[0]
+    if "gemini" in lower:
+        parts = lower.split("-")
+        return "-".join(parts[:2]) if len(parts) >= 2 else lower
+    return lower[:12]
+
+
+def nucleonic_bin() -> str:
+    """Resolve the installed Nucleonic binary before falling back to PATH `herdr`."""
+    candidates = [
+        os.environ.get("NUCLEONIC_BIN") or "",
+        str(Path.home() / ".local" / "lib" / "nucleonic" / "herdr"),
+        shutil.which("nucleonic") or "",
+        shutil.which("herdr") or "",
+        str(Path.home() / ".local" / "bin" / "herdr"),
+    ]
+    for cand in candidates:
+        if cand and os.path.isfile(cand) and os.access(cand, os.X_OK):
+            return cand
+    return "herdr"
+
+
+def name_bin() -> str | None:
+    local = Path.home() / ".local" / "bin" / "nucleonic-name"
+    if local.is_file() and os.access(local, os.X_OK):
+        return str(local)
+    return shutil.which("nucleonic-name")
+
+
+def fetch_snapshot() -> dict[str, Any] | None:
+    try:
+        res = subprocess.run(
+            [nucleonic_bin(), "api", "snapshot"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        if res.returncode != 0:
+            return None
+        return json.loads(res.stdout)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def report_pane_metadata(pane_id: str, tokens: dict[str, str], source: str = SOURCE_ID) -> None:
+    if not tokens:
+        return
+    cmd = [
+        nucleonic_bin(),
+        "pane",
+        "report-metadata",
+        pane_id,
+        "--source",
+        source,
+        "--ttl-ms",
+        str(TTL_MS),
+    ]
+    for key, value in tokens.items():
+        cmd.extend(["--token", f"{key}={value}"])
+    try:
+        subprocess.run(cmd, capture_output=True, text=True, timeout=4, check=False)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+def load_name_cache() -> dict[str, dict[str, Any]]:
+    try:
+        data = json.loads(CACHE_PATH.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def extract_panes(snapshot: dict[str, Any]) -> list[dict[str, Any]]:
+    result = snapshot.get("result") if isinstance(snapshot, dict) else None
+    inner = result.get("snapshot") if isinstance(result, dict) else None
+    if isinstance(inner, dict) and isinstance(inner.get("panes"), list):
+        return [p for p in inner["panes"] if isinstance(p, dict)]
+    if isinstance(result, dict) and isinstance(result.get("panes"), list):
+        return [p for p in result["panes"] if isinstance(p, dict)]
+    return []
+
+
+def sync_once(
+    last_sent: dict[str, tuple[dict[str, str], float]],
+    seen_triage_name: dict[str, str | None],
+    seen_retitle: dict[str, str],
+    sticky_titles: dict[str, tuple[str, str]],
+) -> None:
+    snapshot = fetch_snapshot()
+    if not snapshot:
+        return
+    names = load_name_cache()
+    namer = name_bin()
+    now = time.monotonic()
+    live_panes: set[str] = set()
+
+    for pane in extract_panes(snapshot):
+        pane_id = str(pane.get("pane_id") or "")
+        if not pane_id:
+            continue
+        kind = str(pane.get("agent") or "").strip().lower()
+        if not kind:
+            continue
+        live_panes.add(pane_id)
+
+        tokens = pane.get("tokens") if isinstance(pane.get("tokens"), dict) else {}
+        agent_session = pane.get("agent_session")
+        session_id = (
+            str(agent_session.get("value") or "").strip()
+            if isinstance(agent_session, dict)
+            else ""
+        )
+
+        # Mirror manual Rename / Re-title signals from the sidebar without repeating every poll.
+        if namer and session_id:
+            retitle_nonce = str(tokens.get("triage_retitle") or "").strip()
+            if retitle_nonce and seen_retitle.get(pane_id) != retitle_nonce:
+                seen_retitle[pane_id] = retitle_nonce
+                subprocess.run([namer, "clear", session_id], capture_output=True, check=False)
+                seen_triage_name[session_id] = None
+                report_pane_metadata(
+                    pane_id,
+                    {"triage_retitle": "", "triage_name": ""},
+                    source="triage",
+                )
+            else:
+                t_name = str(tokens.get("triage_name") or "").strip() or None
+                if seen_triage_name.get(session_id) != t_name:
+                    if t_name:
+                        subprocess.run(
+                            [namer, "set", session_id, t_name],
+                            capture_output=True,
+                            check=False,
+                        )
+                    elif session_id in seen_triage_name:
+                        subprocess.run(
+                            [namer, "clear", session_id],
+                            capture_output=True,
+                            check=False,
+                        )
+                    seen_triage_name[session_id] = t_name
+
+        desired: dict[str, str] = {"agent_icon": provider_glyph(kind)}
+        model_raw = str(tokens.get("model_raw") or tokens.get("model") or "")
+        short_model = short_model_label(model_raw)
+        if short_model:
+            desired["model"] = short_model
+
+        title = ""
+        if session_id and session_id in names:
+            title = str(names[session_id].get("title") or "").strip()
+        if title:
+            sticky_titles[pane_id] = (kind, title)
+        elif pane_id in sticky_titles and sticky_titles[pane_id][0] == kind:
+            title = sticky_titles[pane_id][1]
+        if title:
+            desired["session_title"] = title
+
+        prev = last_sent.get(pane_id)
+        if not prev or prev[0] != desired or now - prev[1] >= REFRESH_S:
+            report_pane_metadata(pane_id, desired)
+            last_sent[pane_id] = (desired, now)
+
+    for stale_id in set(last_sent) - live_panes:
+        last_sent.pop(stale_id, None)
+        seen_retitle.pop(stale_id, None)
+        sticky_titles.pop(stale_id, None)
+
+
+def main(argv: list[str]) -> int:
+    once = "--once" in argv
+    last_sent: dict[str, tuple[dict[str, str], float]] = {}
+    seen_triage_name: dict[str, str | None] = {}
+    seen_retitle: dict[str, str] = {}
+    sticky_titles: dict[str, tuple[str, str]] = {}
+    last_refresh = 0.0
+    namer = name_bin()
+
+    while True:
+        now = time.monotonic()
+        if namer and (once or now - last_refresh >= NAME_REFRESH_SECONDS):
+            try:
+                subprocess.run(
+                    [namer, "refresh", "--limit", "16"],
+                    capture_output=True,
+                    timeout=25,
+                    check=False,
+                )
+            except (OSError, subprocess.SubprocessError):
+                pass
+            last_refresh = now
+
+        sync_once(last_sent, seen_triage_name, seen_retitle, sticky_titles)
+        if once:
+            return 0
+        time.sleep(POLL_SECONDS)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv))

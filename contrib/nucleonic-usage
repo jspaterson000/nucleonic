@@ -1,0 +1,419 @@
+#!/usr/bin/env python3
+"""Versatile, ToS-safe usage collector for Nucleonic's sidebar usage panel.
+
+Outputs JSON matching Nucleonic's dynamic `accounts` schema:
+  {
+    "accounts": [
+      {
+        "provider": "claude",
+        "tag": "1",              # optional 1-char tag beside icon
+        "icon": "◆",             # optional custom glyph override
+        "color": "#da7756",      # optional custom #rrggbb brand colour
+        "status": "ok",          # "ok" | "missing" | "stale" | "error"
+        "checked_at": 1760000000,
+        "windows": [
+          {"minutes": 300, "used_percent": 24.0, "resets_at": 1760010800},
+          {"minutes": 10080, "used_percent": 41.0, "resets_at": 1760400000}
+        ]
+      }
+    ]
+  }
+
+Supported data sources (all documented / local — no credential scraping):
+  1. Codex CLI local app-server (`codex app-server`, `account/rateLimits/read`)
+  2. Claude Code `statusLine` hook (`nucleonic-usage --claude-status [tag]`)
+  3. Custom provider JSON drop-ins in `~/.cache/nucleonic/usage.d/*.json`
+
+Environment variables:
+  NUCLEONIC_USAGE_PROVIDERS   Comma-separated allowlist (e.g. "claude,codex").
+                              Default: auto-include any detected or drop-in source.
+  NUCLEONIC_USAGE_CACHE_DIR   Cache directory (default: ~/.cache/nucleonic).
+  NUCLEONIC_USAGE_TTL         Cache freshness in seconds (default: 60).
+  NUCLEONIC_STATUSLINE_ECHO   Set to "1" to echo compact percentages on stdout in
+                              `--claude-status` mode.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import select
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+CACHE_DIR = Path(
+    os.environ.get("NUCLEONIC_USAGE_CACHE_DIR")
+    or Path.home() / ".cache" / "nucleonic"
+)
+DROPIN_DIR = CACHE_DIR / "usage.d"
+CODEX_CACHE = CACHE_DIR / "usage-codex.json"
+
+
+def safe_int(value: Any, default: int) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+DEFAULT_TTL = max(10, safe_int(os.environ.get("NUCLEONIC_USAGE_TTL", "60"), 60))
+
+
+def atomic_write_json(path: Path, data: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(f".tmp.{os.getpid()}")
+    tmp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def read_json(path: Path) -> Any:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def normalize_window(raw: dict[str, Any], default_minutes: int = 0) -> dict[str, Any] | None:
+    if not isinstance(raw, dict):
+        return None
+    pct = raw.get("used_percent")
+    if pct is None:
+        pct = raw.get("used_percentage")
+    if pct is None:
+        pct = raw.get("usedPercent")
+    if pct is None:
+        return None
+    try:
+        used_percent = max(0.0, min(100.0, float(pct)))
+    except (TypeError, ValueError):
+        return None
+
+    minutes = raw.get("minutes") or raw.get("windowDurationMins") or default_minutes
+    minutes_int = safe_int(minutes, default_minutes)
+    if minutes_int <= 0:
+        return None
+
+    resets_at = raw.get("resets_at")
+    if resets_at is None:
+        resets_at = raw.get("resetsAt")
+    resets_int: int | None = None
+    if resets_at is not None:
+        try:
+            resets_int = int(resets_at)
+        except (TypeError, ValueError):
+            resets_int = None
+
+    return {
+        "minutes": minutes_int,
+        "used_percent": round(used_percent, 1),
+        "resets_at": resets_int,
+    }
+
+
+def handle_claude_status_hook(account_tag: str = "") -> int:
+    """Ingest Claude Code `statusLine` JSON from stdin into the local cache.
+
+    Add to ~/.claude/settings.json:
+      {
+        "statusLine": {
+          "type": "command",
+          "command": "nucleonic-usage --claude-status"
+        }
+      }
+
+    To keep an existing statusLine script, chain them with `tee`:
+      "command": "tee >(nucleonic-usage --claude-status) | your-existing-statusline"
+    """
+    raw_text = sys.stdin.read()
+    try:
+        payload = json.loads(raw_text) if raw_text.strip() else {}
+    except ValueError:
+        payload = {}
+
+    if not isinstance(payload, dict):
+        return 0
+
+    rate_limits = payload.get("rate_limits") or {}
+    windows: list[dict[str, Any]] = []
+    if isinstance(rate_limits, dict):
+        five_hour = normalize_window(rate_limits.get("five_hour") or {}, default_minutes=300)
+        seven_day = normalize_window(rate_limits.get("seven_day") or {}, default_minutes=10080)
+        if five_hour:
+            windows.append(five_hour)
+        if seven_day:
+            windows.append(seven_day)
+
+    if windows:
+        safe_tag = "".join(ch for ch in account_tag if ch.isalnum() or ch in "-_")[:8]
+        filename = f"usage-claude-{safe_tag}.json" if safe_tag else "usage-claude.json"
+        entry: dict[str, Any] = {
+            "provider": "claude",
+            "status": "ok",
+            "checked_at": int(time.time()),
+            "windows": windows,
+        }
+        if safe_tag:
+            entry["tag"] = safe_tag[:1]
+        atomic_write_json(CACHE_DIR / filename, entry)
+
+    if os.environ.get("NUCLEONIC_STATUSLINE_ECHO") == "1" and windows:
+        parts = [f"{int(round(w['used_percent']))}%" for w in windows[:2]]
+        sys.stdout.write(" · ".join(parts) + "\n")
+    return 0
+
+
+def read_codex_app_server(timeout_s: float = 4.0) -> dict[str, Any] | None:
+    codex_bin = shutil.which("codex")
+    if not codex_bin:
+        return None
+
+    proc: subprocess.Popen[bytes] | None = None
+    try:
+        proc = subprocess.Popen(
+            [codex_bin, "app-server"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+        )
+        assert proc.stdin is not None and proc.stdout is not None
+        messages = [
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "clientInfo": {"name": "nucleonic-usage", "version": "0.1.0"}
+                },
+            },
+            {"jsonrpc": "2.0", "method": "initialized", "params": {}},
+            {"jsonrpc": "2.0", "id": 2, "method": "account/rateLimits/read", "params": {}},
+        ]
+        payload = "".join(json.dumps(m) + "\n" for m in messages).encode("utf-8")
+        proc.stdin.write(payload)
+        proc.stdin.flush()
+
+        fd = proc.stdout.fileno()
+        buf = b""
+        deadline = time.monotonic() + timeout_s
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return None
+            ready, _, _ = select.select([fd], [], [], remaining)
+            if not ready:
+                return None
+            chunk = os.read(fd, 8192)
+            if not chunk:
+                return None
+            buf += chunk
+            while b"\n" in buf:
+                line_bytes, buf = buf.split(b"\n", 1)
+                try:
+                    resp = json.loads(line_bytes.decode("utf-8", errors="ignore"))
+                except ValueError:
+                    continue
+                if resp.get("id") != 2:
+                    continue
+                result = resp.get("result") or {}
+                limits = result.get("rateLimits") or {}
+                windows: list[dict[str, Any]] = []
+                for key, default_mins in (("primary", 300), ("secondary", 10080)):
+                    w = normalize_window(limits.get(key) or {}, default_minutes=default_mins)
+                    if w:
+                        windows.append(w)
+                if windows:
+                    return {
+                        "provider": "codex",
+                        "status": "ok",
+                        "checked_at": int(time.time()),
+                        "windows": windows,
+                    }
+                return None
+    except OSError:
+        return None
+    finally:
+        if proc is not None:
+            try:
+                proc.terminate()
+                proc.wait(timeout=1.0)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+    return None
+
+
+def collect_codex(now: int) -> dict[str, Any] | None:
+    cached = read_json(CODEX_CACHE)
+    if (
+        isinstance(cached, dict)
+        and cached.get("status") == "ok"
+        and now - safe_int(cached.get("checked_at"), 0) < DEFAULT_TTL
+    ):
+        return cached
+
+    fresh = read_codex_app_server()
+    if fresh:
+        try:
+            atomic_write_json(CODEX_CACHE, fresh)
+        except OSError:
+            pass
+        return fresh
+
+    if isinstance(cached, dict) and cached.get("windows"):
+        return cached
+    return None
+
+
+def collect_claude_caches() -> list[dict[str, Any]]:
+    entries: list[dict[str, Any]] = []
+    if not CACHE_DIR.is_dir():
+        return entries
+    for path in sorted(CACHE_DIR.glob("usage-claude*.json")):
+        data = read_json(path)
+        if not isinstance(data, dict) or not data.get("windows"):
+            continue
+        entry = dict(data)
+        entry.setdefault("provider", "claude")
+        entry.setdefault("status", "ok")
+        entries.append(entry)
+    if len(entries) > 1:
+        for idx, entry in enumerate(entries, start=1):
+            entry.setdefault("tag", str(idx))
+    return entries
+
+
+def collect_dropins() -> list[dict[str, Any]]:
+    entries: list[dict[str, Any]] = []
+    if not DROPIN_DIR.is_dir():
+        return entries
+    for path in sorted(DROPIN_DIR.glob("*.json")):
+        try:
+            data = read_json(path)
+            items = data if isinstance(data, list) else [data] if isinstance(data, dict) else []
+            fallback_mtime = int(path.stat().st_mtime)
+        except OSError:
+            continue
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            provider = str(item.get("provider") or path.stem).strip().lower()
+            if not provider:
+                continue
+            raw_windows = item.get("windows")
+            windows = [
+                w
+                for raw in (raw_windows if isinstance(raw_windows, list) else [])
+                if (w := normalize_window(raw)) is not None
+            ]
+            entry: dict[str, Any] = {
+                "provider": provider,
+                "status": str(item.get("status") or ("ok" if windows else "missing")),
+                "checked_at": safe_int(item.get("checked_at"), fallback_mtime),
+                "windows": windows,
+            }
+            for optional_key in ("tag", "icon", "color", "scoped", "banked_resets"):
+                if item.get(optional_key) is not None:
+                    entry[optional_key] = item[optional_key]
+            entries.append(entry)
+    return entries
+
+
+def parse_provider_allowlist() -> set[str] | None:
+    raw = os.environ.get("NUCLEONIC_USAGE_PROVIDERS", "").strip()
+    if not raw:
+        return None
+    items = {part.strip().lower() for part in raw.split(",") if part.strip()}
+    return items or None
+
+
+def collect_snapshot() -> dict[str, Any]:
+    now = int(time.time())
+    allow = parse_provider_allowlist()
+    accounts: list[dict[str, Any]] = []
+
+    if allow is None or "claude" in allow:
+        claude_entries = collect_claude_caches()
+        if claude_entries:
+            accounts.extend(claude_entries)
+        elif allow is not None and "claude" in allow:
+            accounts.append({"provider": "claude", "status": "missing", "windows": []})
+
+    if allow is None or "codex" in allow:
+        codex_entry = collect_codex(now)
+        if codex_entry:
+            accounts.append(codex_entry)
+        elif allow is not None and "codex" in allow and shutil.which("codex"):
+            accounts.append({"provider": "codex", "status": "missing", "windows": []})
+
+    for entry in collect_dropins():
+        # Always show explicit user drop-ins from ~/.cache/nucleonic/usage.d/*.json.
+        accounts.append(entry)
+
+    return {"accounts": accounts}
+
+
+def write_sample_dropin(provider: str) -> int:
+    DROPIN_DIR.mkdir(parents=True, exist_ok=True)
+    safe_name = "".join(ch for ch in provider.strip().lower() if ch.isalnum() or ch in "-_") or "custom"
+    now = int(time.time())
+    sample = {
+        "provider": safe_name,
+        "status": "ok",
+        "checked_at": now,
+        "windows": [
+            {"minutes": 300, "used_percent": 32.0, "resets_at": now + 9000},
+            {"minutes": 10080, "used_percent": 48.0, "resets_at": now + 345600},
+        ],
+    }
+    target = DROPIN_DIR / f"{safe_name}.json"
+    atomic_write_json(target, sample)
+    print(f"Wrote sample usage drop-in to {target}")
+    return 0
+
+
+def print_help() -> None:
+    print(
+        """nucleonic-usage — versatile usage collector for Nucleonic
+
+Usage:
+  nucleonic-usage                       Print usage snapshot JSON to stdout
+  nucleonic-usage --claude-status [TAG] Read Claude Code statusLine JSON from stdin
+  nucleonic-usage --sample <PROVIDER>   Write a sample drop-in to ~/.cache/nucleonic/usage.d/
+  nucleonic-usage --help                Show this help
+
+Sources:
+  • Codex:   local `codex app-server` (account/rateLimits/read)
+  • Claude:  Claude Code `statusLine` hook (`nucleonic-usage --claude-status`)
+             Chain with an existing statusLine (POSIX sh):
+               sh -c 'in=$(cat); printf "%s" "$in" | nucleonic-usage --claude-status; printf "%s" "$in" | your-statusline'
+  • Custom:  drop any *.json file into ~/.cache/nucleonic/usage.d/
+"""
+    )
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) >= 2:
+        arg = argv[1]
+        if arg in ("-h", "--help"):
+            print_help()
+            return 0
+        if arg == "--claude-status":
+            tag = argv[2] if len(argv) >= 3 else ""
+            return handle_claude_status_hook(tag)
+        if arg == "--sample":
+            provider = argv[2] if len(argv) >= 3 else "custom"
+            return write_sample_dropin(provider)
+
+    snapshot = collect_snapshot()
+    sys.stdout.write(json.dumps(snapshot) + "\n")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv))

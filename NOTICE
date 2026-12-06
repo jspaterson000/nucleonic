@@ -1,0 +1,18 @@
+Nucleonic
+Copyright (c) 2026 Nucleonic contributors
+
+This product is a modified derivative fork of Herdr (https://github.com/herdrdev/herdr),
+originally licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Summary of modifications from upstream Herdr v0.9.5:
+- Added an opt-in agent-first triage sidebar (`src/client/shell/triage.rs`,
+  `agent_sidebar.rs`, `context_menu.rs`, `session_launcher.rs`, `aggregate_navigation.rs`,
+  Now / Next / Later lanes, split-tab session merging, status-first sorting, and
+  streamlined context menu actions).
+- Added a client-local, provider-agnostic sidebar usage panel (`src/client/shell/usage.rs`)
+  with a dynamic `accounts` JSON schema and built-in universal Unicode provider glyphs.
+- Added an interactive terminal setup wizard (`src/cli/setup.rs`, `herdr setup` / `nucleonic setup`).
+- Added optional helper scripts, config example, installer (`contrib/`), and forecast helper (`tools/herdr-forecast`).
+- Updated `README.md` and `README.zh-CN.md` for Nucleonic.
+
+Nucleonic is not affiliated with or endorsed by Herdr, Anthropic, OpenAI, Google, or Cursor.
