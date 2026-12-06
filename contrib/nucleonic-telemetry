@@ -2,7 +2,8 @@
 """Nucleonic Telemetry: calm, spacious, pure-black Omarchy/btop fullscreen dashboard.
 
 Zero heavy box borders — pure #000000 canvas, hairline dividers, generous negative space,
-silky 24-bit Braille velocity curves, 7-day forecast gauges, ranked models, and heatmap.
+stacked provider-tinted Braille velocity curves, 7-day forecast gauges, ranked models,
+and timeframe-adaptive activity/rhythm visuals.
 
 Keys: 1-4 or ←/→ switch range · r refresh · Esc / q close.
 """
@@ -35,7 +36,7 @@ ICON_OPENCODE = '\U000f5004' if _CUSTOM else '◈'
 ICON_MAC = '\uf179'
 ICON_LINUX = '\ue712'
 
-# Pure-black Omarchy monochrome palette (colour only for brand icons & status)
+# Pure-black Omarchy monochrome palette (colour only for brand & status)
 RULE = (30, 30, 34)
 TRACK = (36, 36, 42)
 TEXT = (232, 232, 230)
@@ -52,12 +53,15 @@ BLUE = (92, 158, 255)
 BRAND = {
     'claude': (218, 119, 86),
     'claude2': (218, 119, 86),
-    'codex': (224, 224, 222),
+    'codex': (222, 222, 220),
     'antigravity': BLUE,
-    'opencode': (196, 196, 196),
+    'opencode': (184, 184, 186),
 }
 TAG_C1 = (110, 150, 148)
 TAG_C2 = (212, 169, 95)
+
+# Stacking order bottom -> top inside the Braille velocity curve
+STACK_PROVIDERS = ('claude', 'antigravity', 'codex')
 
 RANGES = [
     ('1', '24h', 24),
@@ -173,6 +177,16 @@ def read_json(path):
         return {}
 
 
+def norm_provider(prov, model=''):
+    p = (prov or '').lower()
+    m = (model or '').lower()
+    if 'anti' in p or 'agy' in p or 'gemini' in m:
+        return 'antigravity'
+    if 'codex' in p or 'gpt' in m or 'codex' in m:
+        return 'codex'
+    return 'claude'
+
+
 def load_data(range_hours):
     now = int(time.time())
     now_hour = now // 3600
@@ -211,10 +225,11 @@ def load_data(range_hours):
         })
 
     forecasts = {}
-    hourly_rows = []
+    hourly_by_prov = {}  # hour -> {provider: tokens}
     model_rows = []
     host_rows = []
-    daily_heatmap = {}
+    daily_heatmap = {}   # YYYY-MM-DD -> tokens
+    daily_dom = {}       # YYYY-MM-DD -> {provider: tokens}
     totals = {'today': 0, '7d': 0, 'all': 0, 'window': 0, 'active_hours': 0}
 
     if DB_PATH.is_file():
@@ -257,10 +272,13 @@ def load_data(range_hours):
                     'SELECT count(DISTINCT hour) FROM tokens WHERE hour >= ? AND tokens > 0', (min_hr,)
                 ).fetchone()[0]
 
-                hourly_rows = conn.execute(
-                    'SELECT hour, sum(tokens) FROM tokens WHERE hour >= ? GROUP BY hour ORDER BY hour ASC',
+                for hr, prov, model, tok in conn.execute(
+                    'SELECT hour, provider, model, sum(tokens) FROM tokens WHERE hour >= ? GROUP BY hour, provider, model',
                     (min_hr,),
-                ).fetchall()
+                ):
+                    p = norm_provider(prov, model)
+                    slot = hourly_by_prov.setdefault(hr, {})
+                    slot[p] = slot.get(p, 0) + tok
 
                 model_rows = conn.execute(
                     """
@@ -278,19 +296,22 @@ def load_data(range_hours):
                     (min_hr,),
                 ).fetchall()
 
-                hm_min_hr = now_hour - 90 * 24
-                for hr, tok in conn.execute(
-                    'SELECT hour, sum(tokens) FROM tokens WHERE hour >= ? GROUP BY hour', (hm_min_hr,)
+                hm_min_hr = now_hour - 120 * 24
+                for hr, prov, model, tok in conn.execute(
+                    'SELECT hour, provider, model, sum(tokens) FROM tokens WHERE hour >= ? GROUP BY hour, provider, model',
+                    (hm_min_hr,),
                 ):
                     day_key = datetime.fromtimestamp(hr * 3600).strftime('%Y-%m-%d')
                     daily_heatmap[day_key] = daily_heatmap.get(day_key, 0) + tok
+                    p = norm_provider(prov, model)
+                    dslot = daily_dom.setdefault(day_key, {})
+                    dslot[p] = dslot.get(p, 0) + tok
         except sqlite3.Error:
             pass
 
     for acc in accounts:
         acc['forecast'] = forecasts.get(acc['key'])
 
-    # Compute active streak
     streak = 0
     cur_d = datetime.now().date()
     while daily_heatmap.get(cur_d.strftime('%Y-%m-%d'), 0) > 0:
@@ -301,68 +322,111 @@ def load_data(range_hours):
         'now': now,
         'now_hour': now_hour,
         'accounts': accounts,
-        'hourly': hourly_rows,
+        'hourly_by_prov': hourly_by_prov,
         'models': model_rows,
         'hosts': host_rows,
         'heatmap': daily_heatmap,
+        'daily_dom': daily_dom,
         'streak': streak,
         'totals': totals,
     }
 
 
-def make_rate_series(hourly_rows, now_hour, range_hours, num_points):
-    by_hr = dict(hourly_rows)
+def make_stacked_series(hourly_by_prov, now_hour, range_hours, num_points):
+    """Build smooth, alias-free per-provider rate series (tokens/hr) for stacked Braille velocity."""
     if range_hours is None:
-        if not hourly_rows:
-            return [0.0] * num_points, now_hour - 24 * 30, now_hour, '/hr'
-        start_hr = min(by_hr)
-        end_hr = max(now_hour, max(by_hr))
+        if not hourly_by_prov:
+            empty = {p: [0.0] * num_points for p in STACK_PROVIDERS}
+            return empty, [0.0] * num_points, now_hour - 24 * 30, now_hour, '/hr'
+        start_hr = min(hourly_by_prov)
+        end_hr = max(now_hour, max(hourly_by_prov))
     else:
         end_hr = now_hour
         start_hr = now_hour - range_hours + 1
 
     span = max(1, end_hr - start_hr + 1)
-    sums = [0.0] * num_points
-    counts = [0] * num_points
-    for hr in range(start_hr, end_hr + 1):
-        pos = (hr - start_hr) / span
-        idx = min(num_points - 1, max(0, int(pos * num_points)))
-        sums[idx] += float(by_hr.get(hr, 0.0))
-        counts[idx] += 1
+    per_prov = {}
 
-    daily = (range_hours is None or range_hours >= 24 * 14)
-    mult = 24.0 if daily else 1.0
-    unit = '/d' if daily else '/hr'
-    rates = [(sums[i] / max(1, counts[i])) * mult for i in range(num_points)]
+    if span < num_points:
+        # Upsample hourly values smoothly (cosine interpolation never overshoots below 0)
+        for p in STACK_PROVIDERS:
+            raw = [float((hourly_by_prov.get(start_hr + k) or {}).get(p, 0.0)) for k in range(span)]
+            if span == 1:
+                per_prov[p] = [raw[0]] * num_points
+            else:
+                out = []
+                for i in range(num_points):
+                    t = (i / max(1, num_points - 1)) * (span - 1)
+                    lo = int(math.floor(t))
+                    hi = min(span - 1, lo + 1)
+                    frac = t - lo
+                    mu = (1.0 - math.cos(frac * math.pi)) * 0.5
+                    out.append(raw[lo] * (1.0 - mu) + raw[hi] * mu)
+                per_prov[p] = out
+    else:
+        sums = {p: [0.0] * num_points for p in STACK_PROVIDERS}
+        counts = [0] * num_points
+        for hr in range(start_hr, end_hr + 1):
+            pos = (hr - start_hr) / span
+            idx = min(num_points - 1, max(0, int(pos * num_points)))
+            counts[idx] += 1
+            row = hourly_by_prov.get(hr)
+            if row:
+                for p in STACK_PROVIDERS:
+                    sums[p][idx] += float(row.get(p, 0.0))
 
-    if range_hours != 24 and num_points >= 5:
-        smooth = list(rates)
-        for i in range(1, num_points - 1):
-            smooth[i] = 0.22 * rates[i - 1] + 0.56 * rates[i] + 0.22 * rates[i + 1]
-        rates = smooth
-    return rates, start_hr, end_hr, unit
+        for p in STACK_PROVIDERS:
+            rates = [sums[p][i] / max(1, counts[i]) for i in range(num_points)]
+            if num_points >= 5:
+                sm = list(rates)
+                for i in range(1, num_points - 1):
+                    sm[i] = 0.22 * rates[i - 1] + 0.56 * rates[i] + 0.22 * rates[i + 1]
+                rates = sm
+            per_prov[p] = rates
+
+    totals = [sum(per_prov[p][i] for p in STACK_PROVIDERS) for i in range(num_points)]
+    return per_prov, totals, start_hr, end_hr, '/hr'
 
 
-def render_braille_area(values, width_chars, height_chars):
-    """Silky btop-style Braille filled area curve in calm monochrome-sage gradient."""
+def render_stacked_braille(per_prov, totals, width_chars, height_chars):
+    """Multi-provider stacked 2x4 Braille area graph: each dot band carries its provider's brand hue."""
     if width_chars < 6 or height_chars < 3:
         return ['' for _ in range(height_chars)]
 
     sub_w = width_chars * 2
     sub_h = height_chars * 4
-    n = len(values)
-    samples = []
-    for i in range(sub_w):
-        t = (i / max(1, sub_w - 1)) * max(0, n - 1)
-        lo = int(math.floor(t))
-        hi = min(max(0, n - 1), lo + 1)
-        frac = t - lo
-        v = values[lo] * (1.0 - frac) + values[hi] * frac if n else 0.0
-        samples.append(v)
+    n = len(totals)
 
-    vmax = max(samples) if samples else 0.0
+    def resample(arr):
+        out = []
+        for i in range(sub_w):
+            t = (i / max(1, sub_w - 1)) * max(0, n - 1)
+            lo = int(math.floor(t))
+            hi = min(max(0, n - 1), lo + 1)
+            frac = t - lo
+            out.append(arr[lo] * (1.0 - frac) + arr[hi] * frac if n else 0.0)
+        return out
+
+    samp_p = {p: resample(per_prov[p]) for p in STACK_PROVIDERS}
+    samp_tot = [sum(samp_p[p][i] for p in STACK_PROVIDERS) for i in range(sub_w)]
+    vmax = max(samp_tot) if samp_tot else 0.0
     if vmax <= 0:
         vmax = 1.0
+
+    # Precompute cumulative pixel heights per sub-column for each provider layer
+    cum_px = []  # [sub_w] -> list of (provider, top_px)
+    for i in range(sub_w):
+        tot = samp_tot[i]
+        total_px = int(round((tot / vmax) * (sub_h - 1))) if tot > 0 else 0
+        if tot > 0 and total_px == 0:
+            total_px = 1
+        acc = 0.0
+        layers = []
+        for p in STACK_PROVIDERS:
+            acc += samp_p[p][i]
+            px = int(round((acc / tot) * total_px)) if tot > 0 else 0
+            layers.append((p, px))
+        cum_px.append((total_px, layers))
 
     BIT = (
         (0x01, 0x08),
@@ -374,31 +438,40 @@ def render_braille_area(values, width_chars, height_chars):
     lines = []
     for row in range(height_chars):
         t = 1.0 - (row / max(1, height_chars - 1))
-        # Calm Omarchy gradient: subtle forest mist at bottom -> crisp sage -> soft ivory crest
-        fill_col = blend((26, 38, 30), GREEN, 0.18 + 0.82 * t)
-        crest_col = blend(GREEN, TEXT, 0.42)
         parts = []
         for col in range(width_chars):
             mask = 0
             has_crest = False
+            votes = {}
             for dx in (0, 1):
-                val = samples[col * 2 + dx]
-                fill_px = int(round((val / vmax) * (sub_h - 1))) if val > 0 else 0
-                if val > 0 and fill_px == 0:
-                    fill_px = 1
+                total_px, layers = cum_px[col * 2 + dx]
                 for dy in range(4):
                     py = (height_chars - 1 - row) * 4 + (3 - dy)
-                    if py < fill_px:
+                    if py < total_px:
                         mask |= BIT[dy][dx]
-                        if py == fill_px - 1 and fill_px >= 2:
+                        if py == total_px - 1 and total_px >= 2:
                             has_crest = True
+                        # Attribute this sub-pixel to its stacked provider band
+                        chosen = STACK_PROVIDERS[-1]
+                        for p, top_px in layers:
+                            if py < top_px:
+                                chosen = p
+                                break
+                        votes[chosen] = votes.get(chosen, 0) + 1
             if mask == 0:
                 if row == height_chars - 1:
                     parts.append(fg(RULE) + '⣀' + RST)
                 else:
                     parts.append(' ')
             else:
-                parts.append(fg(crest_col if has_crest else fill_col) + chr(0x2800 | mask) + RST)
+                dom_p = max(votes.items(), key=lambda kv: kv[1])[0]
+                brand_rgb = BRAND.get(dom_p, GREEN)
+                # Softly shaded at the base, vivid in mid-band, crisp luminous crest
+                base_rgb = blend((18, 18, 22), brand_rgb, 0.38)
+                cell_col = blend(base_rgb, brand_rgb, 0.25 + 0.75 * t)
+                if has_crest:
+                    cell_col = blend(cell_col, TEXT, 0.26)
+                parts.append(fg(cell_col) + chr(0x2800 | mask) + RST)
         lines.append(''.join(parts))
     return lines
 
@@ -462,50 +535,284 @@ def section_rule(title, right_hint, width):
     left = f'{fg(SUBTEXT)}{title}{RST}'
     lv = visible_len(left)
     if right_hint:
-        right = f'{fg(DIM)}{right_hint}{RST}'
-        rv = visible_len(right)
+        rv = visible_len(right_hint)
         dashes = max(2, width - lv - rv - 2)
-        return f'{left} {fg(RULE)}{"─" * dashes}{RST} {right}'
+        return f'{left} {fg(RULE)}{"─" * dashes}{RST} {right_hint}'
     dashes = max(2, width - lv - 1)
     return f'{left} {fg(RULE)}{"─" * dashes}{RST}'
 
 
-def render_compact_heatmap(heatmap_dict, max_weeks=12):
+def intensity_tile(val, vmax, dom_prov=None, is_now=False):
+    if val <= 0:
+        return fg((28, 28, 34)) + '·'
+    ratio = val / max(1.0, vmax)
+    brand = BRAND.get(dom_prov, GREEN) if dom_prov else GREEN
+    # Calm 4-level luminance ramp in the dominant provider's hue
+    lvl = 1.0 if ratio >= 0.72 else (0.76 if ratio >= 0.42 else (0.52 if ratio >= 0.18 else 0.32))
+    col = blend((24, 24, 28), brand, lvl)
+    return fg(col) + ('◆' if is_now else '■')
+
+
+def _render_pulse_bars(items, height_rows, gap=' '):
+    """Render a calm multi-row vertical block bar chart tinted by dominant provider.
+    items: list of (val, dom_prov, is_highlight)
+    """
+    blocks = ' ▁▂▃▄▅▆▇█'
+    vmax = max((v for v, _, _ in items), default=0.0) or 1.0
+    levels = height_rows * 8
+    rows_out = []
+    for r in range(height_rows):
+        row_bottom = (height_rows - 1 - r) * 8
+        row_t = 1.0 - (r / max(1, height_rows - 1))
+        parts = []
+        for idx, (val, dom, is_hi) in enumerate(items):
+            sep = gap if idx < len(items) - 1 else ''
+            if val <= 0:
+                if r == height_rows - 1:
+                    parts.append(fg((34, 34, 40)) + '·' + RST + sep)
+                else:
+                    parts.append(' ' + sep)
+                continue
+            scaled = (val / vmax) * levels
+            if scaled < 1.0:
+                scaled = 1.0
+            col = BRAND.get(dom, GREEN)
+            base = blend((22, 22, 26), col, 0.45)
+            bar_col = blend(base, col, 0.35 + 0.65 * row_t)
+            if is_hi:
+                bar_col = blend(bar_col, TEXT, 0.22)
+            rem = scaled - row_bottom
+            if rem >= 8.0:
+                parts.append(fg(bar_col) + '█' + RST + sep)
+            elif rem > 0:
+                bi = max(1, min(8, int(round(rem))))
+                parts.append(fg(bar_col) + blocks[bi] + RST + sep)
+            else:
+                parts.append(' ' + sep)
+        rows_out.append(''.join(parts))
+    return rows_out
+
+
+def _provider_mix_line(prov_totals):
+    tot = sum(prov_totals.values())
+    if tot <= 0:
+        return ''
+    icons = {'claude': ICON_CLAUDE, 'antigravity': ICON_AGY, 'codex': ICON_CODEX}
+    bits = []
+    for p in STACK_PROVIDERS:
+        v = prov_totals.get(p, 0.0)
+        if v <= 0:
+            continue
+        pct = (v / tot) * 100.0
+        pct_s = '<1%' if pct < 1.0 else f'{pct:.0f}%'
+        bits.append(f'{fg(BRAND[p])}{icons[p]} {fg(DIM)}{pct_s}{RST}')
+    return '   '.join(bits)
+
+
+def render_adaptive_rhythm(data, range_idx, width):
+    """Timeframe-adaptive bottom-left visual:
+    - 24h: Hourly rhythm (4-row 24h vertical pulse tinted by lead provider)
+    - 7d:  Week rhythm (7 days × 12 two-hour blocks + right-aligned daily totals)
+    - 30d: Daily rhythm (4-row 30-day vertical pulse tinted by lead provider)
+    - all: Activity calendar (multi-week streak heatmap with month headers)
+    """
+    now_hr = data['now_hour']
+    hourly = data['hourly_by_prov']
     today = datetime.now().date()
+
+    # ── 24h: 4-row 24-hour vertical pulse ────────────────────────────────────
+    if range_idx == 0:
+        slots = []
+        peak_hr = None
+        peak_v = 0.0
+        prov_mix = {}
+        for offset in range(23, -1, -1):
+            hr = now_hr - offset
+            row = hourly.get(hr) or {}
+            tot = sum(row.values())
+            for p, v in row.items():
+                prov_mix[p] = prov_mix.get(p, 0.0) + v
+            dom = max(row.items(), key=lambda kv: kv[1])[0] if row else None
+            dt = datetime.fromtimestamp(hr * 3600)
+            slots.append((dt.hour, tot, dom, offset == 0))
+            if tot > peak_v:
+                peak_v = tot
+                peak_hr = dt.strftime('%H:00')
+
+        gap = ' ' if width >= 48 else ''
+        step = 2 if gap else 1
+        bar_w = len(slots) * step - (1 if gap else 0)
+        bar_rows = _render_pulse_bars([(t, d, n) for _, t, d, n in slots], height_rows=4, gap=gap)
+
+        # Clean time axis under every 4th bar + now
+        axis = [' '] * max(bar_w, 48)
+        for idx in (0, 4, 8, 12, 16, 20):
+            lbl = f'{slots[idx][0]:02d}'
+            pos = idx * step
+            for j, ch in enumerate(lbl):
+                if pos + j < len(axis):
+                    axis[pos + j] = ch
+        now_lbl = 'now'
+        end_pos = max(0, bar_w - len(now_lbl))
+        for j, ch in enumerate(now_lbl):
+            if end_pos + j < len(axis):
+                axis[end_pos + j] = ch
+        axis_line = fg(FAINT) + ''.join(axis[:bar_w]) + RST
+
+        active_h = sum(1 for _, t, _, _ in slots if t > 0)
+        right_hint = f'{fg(DIM)}{active_h}h active' + (f' · peak {fmt_tokens(peak_v)} ({peak_hr})' if peak_hr else '') + RST
+        mix = _provider_mix_line(prov_mix)
+        lines = bar_rows + [axis_line, '']
+        if mix:
+            lines.append(f'{mix}   {fg(FAINT)}·   lead provider per hour{RST}')
+        return 'hourly rhythm', right_hint, lines
+
+    # ── 7d: Day × Time-of-Day matrix + right-aligned daily totals ────────────
+    if range_idx == 1:
+        days = [today - timedelta(days=6 - i) for i in range(7)]
+        grid = []
+        vmax = 1.0
+        busiest = ('', 0.0)
+        for day in days:
+            day_start_hr = int(datetime(day.year, day.month, day.day).timestamp()) // 3600
+            day_cells = []
+            day_tot = 0.0
+            for block in range(12):  # 00-02, 02-04, ..., 22-24
+                h0 = day_start_hr + block * 2
+                p_totals = {}
+                for h in (h0, h0 + 1):
+                    for p, v in (hourly.get(h) or {}).items():
+                        p_totals[p] = p_totals.get(p, 0.0) + v
+                tot = sum(p_totals.values())
+                day_tot += tot
+                dom = max(p_totals.items(), key=lambda kv: kv[1])[0] if p_totals else None
+                is_now = (day == today and (now_hr - day_start_hr) // 2 == block)
+                is_future = (day == today and h0 > now_hr)
+                day_cells.append((tot, dom, is_now, is_future))
+                if tot > vmax:
+                    vmax = tot
+                if tot > busiest[1]:
+                    busiest = (f'{day.strftime("%a")} {block * 2:02d}h', tot)
+            grid.append((day, day_cells, day_tot))
+
+        show_totals = width >= 40
+        tot_gap = max(2, width - 36) if show_totals else 0
+        hdr = f'     {fg(FAINT)}00  04  08  12  16  20{RST}'
+        if show_totals:
+            hdr += (' ' * max(2, width - 27 - 5)) + f'{fg(FAINT)}total{RST}'
+        lines = [hdr]
+        for day, cells, day_tot in grid:
+            lbl = day.strftime('%a')
+            lbl_col = TEXT if day == today else FAINT
+            row_s = []
+            for tot, dom, is_now, is_future in cells:
+                if is_future:
+                    row_s.append('  ')
+                else:
+                    row_s.append(intensity_tile(tot, vmax, dom, is_now) + ' ')
+            line = f'{fg(lbl_col)}{lbl}{RST}  ' + ''.join(row_s) + RST
+            if show_totals:
+                t_col = SUBTEXT if day == today else DIM
+                t_str = fmt_tokens(day_tot) if day_tot > 0 else '—'
+                pad = max(2, width - 29 - len(t_str))
+                line += (' ' * pad) + f'{fg(t_col)}{t_str}{RST}'
+            lines.append(line)
+        hint = f'{fg(DIM)}peak {fmt_tokens(busiest[1])} · {busiest[0]}{RST}' if busiest[1] > 0 else ''
+        return 'week rhythm', hint, lines
+
+    # ── 30d: Full-width 30-day vertical pulse ────────────────────────────────
+    heatmap_dict = data['heatmap']
+    daily_dom = data['daily_dom']
+    if range_idx == 2:
+        days30 = [today - timedelta(days=29 - i) for i in range(30)]
+        items = []
+        prov_mix = {}
+        active_d = 0
+        sum30 = 0.0
+        peak_day = ('', 0.0)
+        for day in days30:
+            key = day.strftime('%Y-%m-%d')
+            v = float(heatmap_dict.get(key, 0))
+            p_map = daily_dom.get(key) or {}
+            for p, pv in p_map.items():
+                prov_mix[p] = prov_mix.get(p, 0.0) + pv
+            dom = max(p_map.items(), key=lambda kv: kv[1])[0] if p_map else None
+            items.append((v, dom, day == today))
+            if v > 0:
+                active_d += 1
+                sum30 += v
+                if v > peak_day[1]:
+                    peak_day = (day.strftime('%d %b'), v)
+
+        gap = ' ' if width >= 59 else ''
+        bar_w = len(items) * (2 if gap else 1) - (1 if gap else 0)
+        bar_rows = _render_pulse_bars(items, height_rows=4, gap=gap)
+
+        xs = days30[0].strftime('%d %b')
+        xm = days30[14].strftime('%d %b')
+        xe = 'today'
+        pl = max(1, (bar_w - len(xs) - len(xm) - len(xe)) // 2)
+        pr = max(1, bar_w - len(xs) - len(xm) - len(xe) - pl)
+        axis_line = f'{fg(FAINT)}{xs}{" " * pl}{xm}{" " * pr}{xe}{RST}'
+
+        avg_d = sum30 / max(1, active_d)
+        mix = _provider_mix_line(prov_mix)
+        summary = f'{fg(DIM)}{active_d}/30 active · avg {fmt_tokens(avg_d)}/d{RST}'
+        if mix:
+            summary = f'{mix}   {fg(FAINT)}·   {summary}'
+        hint = f'{fg(DIM)}peak {fmt_tokens(peak_day[1])} ({peak_day[0]}){RST}' if peak_day[1] > 0 else ''
+        return '30d pulse', hint, bar_rows + [axis_line, '', summary]
+
+    # ── All: Multi-week activity calendar with month headers ─────────────────
     days_since_mon = today.weekday()
     non_empty = [datetime.strptime(k, '%Y-%m-%d').date() for k, v in heatmap_dict.items() if v > 0]
+    max_w = max(8, min(26, (width - 4) // 2))
     if non_empty:
-        span_weeks = ((today - min(non_empty)).days // 7) + 1
-        weeks = max(6, min(max_weeks, span_weeks))
+        span_w = ((today - min(non_empty)).days // 7) + 1
+        weeks = max(8, min(max_w, span_w))
     else:
-        weeks = min(8, max_weeks)
+        weeks = min(10, max_w)
 
     start_monday = today - timedelta(days=days_since_mon + (weeks - 1) * 7)
     vals = []
     grid = [[None for _ in range(weeks)] for _ in range(7)]
     peak_day = ('', 0)
+    active_d = 0
     for w in range(weeks):
         for d in range(7):
             day = start_monday + timedelta(days=w * 7 + d)
             if day > today:
                 continue
-            v = heatmap_dict.get(day.strftime('%Y-%m-%d'), 0)
-            grid[d][w] = (v, day == today)
+            key = day.strftime('%Y-%m-%d')
+            v = heatmap_dict.get(key, 0)
+            p_map = daily_dom.get(key) or {}
+            dom = max(p_map.items(), key=lambda kv: kv[1])[0] if p_map else None
+            grid[d][w] = (v, dom, day == today)
             if v > 0:
                 vals.append(v)
+                active_d += 1
                 if v > peak_day[1]:
                     peak_day = (day.strftime('%d %b'), v)
     vmax = max(vals) if vals else 1
 
-    ramp = [
-        (26, 26, 30),
-        (48, 70, 50),
-        (84, 122, 80),
-        GREEN,
-        (218, 119, 86),
-    ]
+    # Month header aligned above first week whose midpoint falls in each month
+    hdr_buf = [' '] * (weeks * 2 + 4)
+    last_m = None
+    last_end = -1
+    for w in range(weeks):
+        wk_mid = start_monday + timedelta(days=w * 7 + 3)
+        if wk_mid.month != last_m:
+            pos = w * 2
+            if pos >= last_end + 1:
+                m_lbl = wk_mid.strftime('%b')
+                for j, ch in enumerate(m_lbl):
+                    if pos + j < len(hdr_buf):
+                        hdr_buf[pos + j] = ch
+                last_end = pos + len(m_lbl)
+            last_m = wk_mid.month
+    lines = ['   ' + fg(FAINT) + ''.join(hdr_buf).rstrip() + RST]
+
     day_names = ['M', ' ', 'W', ' ', 'F', ' ', 'S']
-    rows = []
     for d in range(7):
         cells = []
         for w in range(weeks):
@@ -513,17 +820,11 @@ def render_compact_heatmap(heatmap_dict, max_weeks=12):
             if cell is None:
                 cells.append('  ')
                 continue
-            v, is_today = cell
-            if v <= 0:
-                col, ch = ramp[0], '·'
-            else:
-                ratio = v / vmax
-                lvl = 4 if ratio >= 0.78 else (3 if ratio >= 0.48 else (2 if ratio >= 0.22 else 1))
-                col, ch = ramp[lvl], ('◆' if is_today else '■')
-            cells.append(fg(col) + ch + ' ')
-        rows.append(f'{fg(FAINT)}{day_names[d]}{RST}  ' + ''.join(cells) + RST)
-    peak_note = f'peak {fmt_tokens(peak_day[1])} · {peak_day[0]}' if peak_day[1] > 0 else ''
-    return rows, peak_note
+            v, dom, is_today = cell
+            cells.append(intensity_tile(v, vmax, dom, is_today) + ' ')
+        lines.append(f'{fg(FAINT)}{day_names[d]}{RST}  ' + ''.join(cells) + RST)
+    hint = f'{fg(DIM)}{active_d}d active · peak {fmt_tokens(peak_day[1])} ({peak_day[0]}){RST}' if peak_day[1] > 0 else ''
+    return 'all activity', hint, lines
 
 
 def render_frame(data, range_idx, cols, rows):
@@ -533,12 +834,11 @@ def render_frame(data, range_idx, cols, rows):
     now = data['now']
     totals = data['totals']
 
-    # Generous Omarchy breathing margins, capped for ultra-wide monitors so eye travel stays calm
     pad_x = max(3, (cols - 136) // 2) if cols > 144 else 3
     w = cols - pad_x * 2
     margin = ' ' * pad_x
 
-    out = ['']  # 1 row top air
+    out = ['']
 
     # ── Minimal Header ────────────────────────────────────────────────────────
     range_items = []
@@ -554,38 +854,47 @@ def render_frame(data, range_idx, cols, rows):
     out.append(margin + header_l + (' ' * hgap) + header_r)
     out.append('')
 
-    # ── Hero KPI Strip (4 airy, whisper-clean metrics) ────────────────────────
+    # ── Hero KPI Strip ────────────────────────────────────────────────────────
+    if range_hours is None:
+        active_days = max(1, sum(1 for v in data['heatmap'].values() if v > 0))
+        second_kpi = (fmt_tokens(totals['all'] / active_days), 'daily avg')
+    else:
+        second_kpi = (fmt_tokens(totals['window']), f'{range_name} tokens')
     kpis = [
         (fmt_tokens(totals['today']), 'today'),
-        (fmt_tokens(totals['window']), f'{range_name} tokens'),
+        second_kpi,
         (f'{data["streak"]}d', 'active streak'),
         (fmt_tokens(totals['all']), 'all time'),
     ]
     col_step = w // len(kpis)
-    kpi_vals = []
-    kpi_labs = []
-    for val, lab in kpis:
-        kpi_vals.append(pad_or_clip(f'{fg(TEXT)}{BOLD}{val}{RST}', col_step))
-        kpi_labs.append(pad_or_clip(f'{fg(DIM)}{lab}{RST}', col_step))
+    kpi_vals = [pad_or_clip(f'{fg(TEXT)}{BOLD}{val}{RST}', col_step) for val, _ in kpis]
+    kpi_labs = [pad_or_clip(f'{fg(DIM)}{lab}{RST}', col_step) for _, lab in kpis]
     out.append(margin + ''.join(kpi_vals))
     out.append(margin + ''.join(kpi_labs))
     out.append('')
 
-    # ── Hero Braille Token Velocity Curve (full width, clean air) ─────────────
+    # ── Stacked Provider-Tinted Braille Velocity Curve ────────────────────────
     y_w = 7
     chart_w = max(20, w - y_w - 1)
-    # Give the hero graph generous height while keeping room for the 2 bottom columns
-    bottom_reserve = 22 if rows >= 38 else 15
-    chart_h = max(5, min(11, rows - len(out) - bottom_reserve))
+    bottom_reserve = 23 if rows >= 38 else 16
+    chart_h = max(5, min(10, rows - len(out) - bottom_reserve))
 
-    series, start_hr, end_hr, unit = make_rate_series(data['hourly'], data['now_hour'], range_hours, chart_w * 2)
-    peak_val = max(series) if series else 0.0
+    per_prov, series_tot, start_hr, end_hr, unit = make_stacked_series(
+        data['hourly_by_prov'], data['now_hour'], range_hours, chart_w * 2
+    )
+    peak_val = max(series_tot) if series_tot else 0.0
     avg_hr = totals['window'] / max(1, totals['active_hours']) if totals['active_hours'] > 0 else 0
 
-    out.append(margin + section_rule('velocity', f'peak {fmt_tokens(peak_val)}{unit}  ·  avg {fmt_tokens(avg_hr)}/hr', w))
+    legend = (
+        f'{fg(BRAND["claude"])}{ICON_CLAUDE} {fg(DIM)}claude  '
+        f'{fg(BRAND["antigravity"])}{ICON_AGY} {fg(DIM)}gemini  '
+        f'{fg(BRAND["codex"])}{ICON_CODEX} {fg(DIM)}codex  '
+        f'{fg(FAINT)}·  {fg(DIM)}peak {fmt_tokens(peak_val)}{unit}{RST}'
+    )
+    out.append(margin + section_rule('velocity', legend, w))
     out.append('')
 
-    braille_rows = render_braille_area(series, chart_w, chart_h)
+    braille_rows = render_stacked_braille(per_prov, series_tot, chart_w, chart_h)
     for idx, br in enumerate(braille_rows):
         if idx == 0:
             ylab = f'{fmt_tokens(peak_val):>6}'
@@ -612,8 +921,8 @@ def render_frame(data, range_idx, cols, rows):
     left_w = max(36, int((w - gutter) * 0.54))
     right_w = max(30, w - gutter - left_w)
 
-    # LEFT COLUMN: Account Limits (calm, spaced) + optional quiet heatmap
-    left_col = [section_rule('limits', '│ weekly pace · ┃ scoped', left_w), '']
+    # LEFT COLUMN: Limits + Timeframe-Adaptive Rhythm/Activity
+    left_col = [section_rule('limits', f'{fg(DIM)}│ weekly pace · ┃ scoped{RST}', left_w), '']
     name_w = 14
     pct_w = 4
     fc_w = 11
@@ -656,7 +965,6 @@ def render_frame(data, range_idx, cols, rows):
         pcol = RED if used_show >= 90 else (YELLOW if used_show >= 70 else TEXT)
         pct_s = f'{fg(pcol)}{used_show:>3.0f}%{RST}'
 
-        # Single crisp forecast word
         if fc and fc.get('projected') is not None:
             proj = float(fc['projected'])
             p_out = float(fc.get('p_out') or 0.0) * 100.0
@@ -683,35 +991,26 @@ def render_frame(data, range_idx, cols, rows):
             f'{name_part}  {bar}  {pct_s}  {pad_or_clip(fc_s, fc_w)}  {fg(FAINT)}{reset_s:>{rst_w}}{RST}'
         )
 
-    # Quiet activity heatmap below limits when there is vertical breathing room
     avail_bottom = rows - len(out) - 3
-    if avail_bottom >= 16:
-        max_hm_w = max(6, min(16, (left_w - 4) // 2))
-        hm_rows, peak_note = render_compact_heatmap(data['heatmap'], max_weeks=max_hm_w)
+    if avail_bottom >= 14:
+        r_title, r_hint, r_lines = render_adaptive_rhythm(data, range_idx, left_w)
         left_col.append('')
         left_col.append('')
-        left_col.append(section_rule('activity', peak_note, left_w))
+        left_col.append(section_rule(r_title, r_hint, left_w))
         left_col.append('')
-        left_col.extend(hm_rows)
+        left_col.extend(r_lines)
 
     # RIGHT COLUMN: Ranked Top Models + quiet Machines line
-    right_col = [section_rule('models', range_name, right_w), '']
+    right_col = [section_rule('models', f'{fg(DIM)}{range_name}{RST}', right_w), '']
     models = data['models']
     total_win = max(1, totals['window'])
     top_tok = models[0][2] if models else 1
     max_models = 5 if avail_bottom >= 16 else 4
 
     for prov, model, tok in models[:max_models]:
-        p_key = (prov or '').lower()
-        m_low = (model or '').lower()
-        if 'codex' in p_key or 'gpt' in m_low or 'codex' in m_low:
-            icon, col = ICON_CODEX, BRAND['codex']
-        elif 'anti' in p_key or 'agy' in p_key or 'gemini' in m_low:
-            icon, col = ICON_AGY, BRAND['antigravity']
-        elif 'claude' in p_key:
-            icon, col = ICON_CLAUDE, BRAND['claude']
-        else:
-            icon, col = ICON_OPENCODE, BRAND['opencode']
+        pk = norm_provider(prov, model)
+        icon = ICON_AGY if pk == 'antigravity' else (ICON_CODEX if pk == 'codex' else ICON_CLAUDE)
+        col = BRAND.get(pk, SUBTEXT)
         pct = (tok / total_win) * 100.0
         stats = f'{fmt_tokens(tok):>6}  {pct:>2.0f}%'
         nb = max(8, right_w - len(stats) - 4)
@@ -724,7 +1023,7 @@ def render_frame(data, range_idx, cols, rows):
         if avail_bottom >= 18:
             right_col.append('')
 
-    hosts = data['hosts']
+    hosts = [(h, t) for h, t in data['hosts'] if t > 0]
     if hosts:
         if right_col and right_col[-1] != '':
             right_col.append('')
@@ -732,10 +1031,11 @@ def render_frame(data, range_idx, cols, rows):
         bits = []
         for idx, (hname, htok) in enumerate(hosts[:2]):
             hpct = (htok / h_total) * 100.0
+            hpct_s = '<1%' if hpct < 1.0 else f'{hpct:.0f}%'
             short_h = 'Mac' if 'mac' in hname.lower() else hname.split('.')[0].capitalize()
             hicon = ICON_MAC if 'mac' in hname.lower() else ICON_LINUX
             hcol = SUBTEXT if idx == 0 else DIM
-            bits.append(f'{fg(hcol)}{hicon} {short_h} {hpct:.0f}%{RST}')
+            bits.append(f'{fg(hcol)}{hicon} {short_h} {hpct_s}{RST}')
         right_col.append(section_rule('machines', '', right_w))
         right_col.append('')
         right_col.append('    '.join(bits))
@@ -749,10 +1049,9 @@ def render_frame(data, range_idx, cols, rows):
     for lc, rc in zip(left_col, right_col):
         out.append(margin + pad_or_clip(lc, left_w) + (' ' * gutter) + pad_or_clip(rc, right_w))
 
-    # Pin quiet footer to bottom row when space permits
     while len(out) < rows - 2:
         out.append('')
-    footer = f'{fg(FAINT)}1 24h   2 7d   3 30d   4 all   ·   r refresh   ·   esc back{RST}'
+    footer = f'{fg(FAINT)}1 24h   2 7d   3 30d   4 all   ·   avg {fmt_tokens(avg_hr)}/hr   ·   r refresh   ·   esc back{RST}'
     out.append(margin + footer)
 
     return '\r\n'.join(out[:rows])
@@ -829,8 +1128,10 @@ def main():
         for i, (_, name, _) in enumerate(RANGES):
             if f'--{name.lower()}' in sys.argv:
                 idx = i
+        cols = int(os.environ.get('COLUMNS', '132'))
+        rows = int(os.environ.get('LINES', '42'))
         data = load_data(RANGES[idx][2])
-        print(render_frame(data, idx, 132, 42))
+        print(render_frame(data, idx, cols, rows))
         return
     run_tui()
 
