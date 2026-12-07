@@ -380,7 +380,7 @@ impl TriageState {
                 }
             }
             match agent.agent_status {
-                AgentStatus::Working => {
+                AgentStatus::Working | AgentStatus::Blocked => {
                     self.dismissed_done_seq.remove(&key);
                     if let Some(entry) = self.items.get_mut(&key) {
                         if entry.ready {
@@ -416,9 +416,11 @@ impl TriageState {
                         }
                     }
                 }
-                AgentStatus::Idle if prev == Some(AgentStatus::Working) => {
+                AgentStatus::Idle if prev == Some(AgentStatus::Working) && agent.focused => {
                     // Finished while focused: server marks it Idle immediately,
-                    // so latch `ready` here too.
+                    // so latch `ready` here too. Unfocused panes go through the
+                    // server's guarded `AgentStatus::Done` transition instead,
+                    // preventing transient Working->Idle blips from flashing Done.
                     let mut entry = self.resolve(endpoint_id, agent);
                     if !entry.ready {
                         entry.ready = true;
@@ -782,6 +784,37 @@ mod tests {
         let entry = triage.resolve(&ClientEndpointId::Local, &a);
         assert_eq!(entry.lane, AgentLane::Next);
         assert_eq!(entry.status, Some(ManualStatus::Review));
+    }
+
+    #[test]
+    fn blocked_clears_ready_latch_and_unfocused_working_to_idle_does_not_latch() {
+        let mut triage = TriageState::default();
+        let ep = ClientEndpointId::Local;
+
+        // 1. Unfocused Working -> Idle blip without Done must NOT latch ready.
+        let mut a = agent("w1:p1", AgentStatus::Working, vec![("session_key", "s1")]);
+        a.focused = false;
+        triage.observe_agents(&ep, &[a.clone()]);
+        a.agent_status = AgentStatus::Idle;
+        triage.observe_agents(&ep, &[a.clone()]);
+        assert_eq!(triage.row_state(&ep, &a).status, AgentStatus::Idle);
+
+        // 2. Focused Working -> Idle latches ready (Done), then Blocked clears it
+        // so approving a prompt (Blocked -> Idle) does not flash false Done.
+        let mut b = agent("w1:p2", AgentStatus::Working, vec![("session_key", "s2")]);
+        b.focused = true;
+        triage.observe_agents(&ep, &[b.clone()]);
+        b.agent_status = AgentStatus::Idle;
+        triage.observe_agents(&ep, &[b.clone()]);
+        assert_eq!(triage.row_state(&ep, &b).status, AgentStatus::Done);
+
+        b.agent_status = AgentStatus::Blocked;
+        triage.observe_agents(&ep, &[b.clone()]);
+        assert_eq!(triage.row_state(&ep, &b).status, AgentStatus::Blocked);
+
+        b.agent_status = AgentStatus::Idle;
+        triage.observe_agents(&ep, &[b.clone()]);
+        assert_eq!(triage.row_state(&ep, &b).status, AgentStatus::Idle);
     }
 }
 
