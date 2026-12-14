@@ -1,0 +1,256 @@
+#!/usr/bin/env python3
+"""Nucleonic multi-host session launcher popup (Cmd+N / Alt+N).
+
+Keeps this machine first so interactive sessions retain native browser/desktop access,
+while showing live CPU / free-memory metrics from $NUCLEONIC_HOST_METRICS_DIR (default
+~/.local/state/compute) and mirroring ~/dev/<repo> when opening a shell on a remote host.
+
+On-demand / auto-sleeping cloud workers configured in ~/.config/nucleonic/wakeable.json
+appear even when disabled in Herdr while sleeping, and wake automatically on selection.
+"""
+import json
+import os
+from pathlib import Path
+import socket
+import subprocess
+import sys
+import time
+
+if Path('/opt/homebrew/bin').is_dir():
+    os.environ['PATH'] = '/opt/homebrew/bin:' + os.environ.get('PATH', '')
+
+H = os.environ.get('HERDR_BIN_PATH', 'herdr')
+APPLE, LINUX = '\uf179', '\ue712'
+METRICS_DIR = Path(
+    os.environ.get('NUCLEONIC_HOST_METRICS_DIR') or str(Path.home() / '.local/state/compute')
+)
+DEV_ROOT = os.environ.get('NUCLEONIC_DEV_ROOT', 'dev')
+STALE_MS = 60_000
+
+
+def run(args, **kwargs):
+    result = subprocess.run(args, text=True, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, **kwargs)
+    if result.returncode:
+        raise RuntimeError(result.stderr.strip() or result.stdout.strip()
+                           or f'{args[0]} exited with {result.returncode}')
+    return result.stdout
+
+
+def load_wakeable():
+    """Return {lowercase_label: wake_command_list_or_None} from wakeable config."""
+    out = {}
+    for rel in ('.config/nucleonic/wakeable.json', '.config/herdr/devbox.json'):
+        path = Path.home() / rel
+        if not path.exists():
+            continue
+        try:
+            data = json.loads(path.read_text())
+        except (OSError, ValueError):
+            continue
+        items = []
+        if isinstance(data, list):
+            items = data
+        elif isinstance(data, dict):
+            if data.get('label'):
+                items.append(data)
+            if isinstance(data.get('hosts'), list):
+                items.extend(data['hosts'])
+        for item in items:
+            if isinstance(item, str) and item.strip():
+                out.setdefault(item.strip().lower(), None)
+            elif isinstance(item, dict) and item.get('label'):
+                lbl = str(item['label']).strip().lower()
+                cmd = item.get('wake_command')
+                if isinstance(cmd, list) and cmd:
+                    out[lbl] = [os.path.expanduser(str(x)) for x in cmd]
+                else:
+                    out.setdefault(lbl, None)
+    return out
+
+
+def detect_repo_name(path):
+    """If path is under .../<DEV_ROOT>/<repo>(/...), return <repo> for remote CWD mirroring."""
+    parts = Path(path).parts
+    for i, part in enumerate(parts):
+        if part == DEV_ROOT and i + 1 < len(parts):
+            name = parts[i + 1]
+            if name and not name.startswith('.'):
+                return name
+    return None
+
+
+def remote_target_dir(machine, repo_name):
+    """Resolve ~/<DEV_ROOT>/<repo> on the remote host if it exists, otherwise $HOME."""
+    if repo_name and all(c.isalnum() or c in '-_.' for c in repo_name):
+        cmd = (f'if [ -d "$HOME/{DEV_ROOT}/{repo_name}" ]; then '
+               f'printf %s "$HOME/{DEV_ROOT}/{repo_name}"; else printf %s "$HOME"; fi')
+    else:
+        cmd = 'printf %s "$HOME"'
+    target = run(['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10',
+                  '--', machine['target'], cmd], timeout=20)
+    if not target.startswith('/') or '\n' in target or '\r' in target:
+        raise RuntimeError('Could not determine the remote target folder.')
+    return target
+
+
+def read_host_metrics(label, is_local):
+    """Read cached host telemetry JSON (instant, zero SSH)."""
+    now_ms = int(time.time() * 1000)
+    try:
+        if is_local:
+            data = json.loads((METRICS_DIR / 'self.json').read_text())
+            if now_ms - int(data.get('ts_ms', 0)) > STALE_MS:
+                return None
+            return data
+        pf = json.loads((METRICS_DIR / f'peer-{label.lower()}.json').read_text())
+        if now_ms - int(pf.get('recv_ms', 0)) > STALE_MS:
+            return None
+        return pf.get('status')
+    except (OSError, ValueError, TypeError):
+        return None
+
+
+def machine_rank(m, is_local, wakeable):
+    """Keep local machine first; rank healthy always-on remote hosts ahead of wakeable cloud hosts."""
+    if is_local:
+        return (0, 0, 0.0)
+    st = m.get('status')
+    lbl = m['label'].lower()
+    is_wakeable = lbl in wakeable
+    if st is None:
+        return (1 if is_wakeable else 2, 2, 0.5)
+
+    mem_free = float(st.get('mem_free', 50.0))
+    mem_pressure = int(st.get('mem_pressure', 0))
+    cpu = float(st.get('cpu', 0.0))
+    jobs = len(st.get('jobs') or [])
+    busy_app = st.get('busy_app')
+    accepts = bool(st.get('accepts', True))
+    dedicated = bool(st.get('dedicated', False))
+
+    unfit = int((not accepts) or busy_app is not None or mem_pressure >= 2 or mem_free < 12.0)
+    score = cpu + jobs * 0.25 + max(0.0, (50.0 - mem_free) / 100.0)
+    tier = 1 if (not dedicated and not is_wakeable and cpu < 0.55 and mem_free >= 28.0) else 2
+    return (unfit + 1, tier, score)
+
+
+def format_metrics(m, wakeable):
+    st = m.get('status')
+    if not st:
+        if m['label'].lower() in wakeable:
+            return 'sleeping · enter to wake'
+        return ''
+    cpu = int(round(float(st.get('cpu', 0.0)) * 100))
+    mem = int(round(float(st.get('mem_free', 0.0))))
+    parts = [f'{cpu:2d}% cpu', f'{mem:2d}% free']
+    if st.get('busy_app'):
+        parts.append(str(st['busy_app']))
+    return ' · '.join(parts)
+
+
+def short(path, limit=44):
+    home = str(Path.home())
+    if path == home or path.startswith(home + '/'):
+        path = '~' + path[len(home):]
+    parts = path.split('/')
+    for keep in range(len(parts) - 1, 0, -1):
+        if len(path) <= limit:
+            break
+        path = '…/' + '/'.join(parts[-keep:])
+    return path
+
+
+def pick(lines, header):
+    result = subprocess.run(
+        ['fzf', '--layout=reverse', '--no-info', '--no-sort', '--cycle',
+         '--prompt=New shell on › ', '--header=' + header, '--header-first',
+         '--pointer=▌', '--marker=', '--no-scrollbar',
+         '--color=prompt:4:bold,header:8,pointer:4,hl:4,hl+:4:bold,bg+:-1,fg+:15:bold'],
+        input='\n'.join(lines) + '\n', text=True, stdout=subprocess.PIPE)
+    if result.returncode != 0:
+        if result.returncode in (1, 130):
+            return None
+        raise RuntimeError('Could not open the chooser.')
+    return result.stdout.rstrip('\n')
+
+
+def main():
+    here_is_mac = sys.platform == 'darwin'
+    local = {'label': 'mac' if here_is_mac else socket.gethostname().split('.')[0]}
+    wakeable = load_wakeable()
+    all_saved = json.loads(run([H, 'machine', 'list', '--json']))
+    machines = [local] + [
+        m for m in all_saved
+        if m['enabled'] or m['label'].lower() in wakeable
+    ]
+    for m in machines:
+        is_mac = m['label'].lower() == 'mac'
+        m['name'] = 'Mac' if is_mac else m['label'].capitalize()
+        m['icon'] = APPLE if is_mac else LINUX
+        m['status'] = read_host_metrics(m['label'], m is local)
+
+    machines.sort(key=lambda m: machine_rank(m, m is local, wakeable))
+
+    here_cwd = os.environ.get('HERDR_ACTIVE_PANE_CWD')
+    if not (here_cwd and Path(here_cwd).is_dir()):
+        here_cwd = str(Path.home())
+    repo_name = detect_repo_name(here_cwd)
+
+    name_width = max((len(m['name']) for m in machines), default=6)
+    offload_peers = [m['name'] for m in machines if m is not local and m.get('status') is not None]
+    rows = {}
+    for m in machines:
+        metrics = format_metrics(m, wakeable)
+        tag = ''
+        if m is local:
+            tag = f'(this machine · offloads → {", ".join(offload_peers)})' if offload_peers else '(this machine)'
+        parts = [f'{m["icon"]}  {m["name"]:<{name_width}}']
+        if metrics:
+            parts.append(metrics)
+        if tag:
+            parts.append(tag)
+        rows['   '.join(parts)] = m
+
+    remote_hint = f'~/{DEV_ROOT}/{repo_name}' if repo_name else 'home folder'
+    others = f' · {remote_hint} on remote' if len(machines) > 1 else ''
+    header = (f'Opens a shell in {short(here_cwd)}{others}\n'
+              'enter open · esc cancel')
+    choice = pick(list(rows), header)
+    if not choice or choice not in rows:
+        return
+    machine = rows[choice]
+
+    remote = bool(machine.get('id'))
+    lbl = machine['label'].lower()
+    if remote and lbl in wakeable and (machine.get('status') is None or not machine.get('enabled', True)):
+        cmd = wakeable.get(lbl)
+        if cmd:
+            subprocess.run(cmd, check=True)
+    path = (here_cwd if machine is local
+            else (remote_target_dir(machine, repo_name) if remote else str(Path.home())))
+    command = [H] + (['--machine', machine['id']] if remote else [])
+    created = json.loads(run(command + ['workspace', 'create', '--cwd', path, '--focus']))
+    workspace_id = created['result']['workspace']['workspace_id']
+    tags = ['--token', 'session_kind=shell']
+    origin = os.environ.get('HERDR_ACTIVE_PANE_ID')
+    if origin:
+        run(command + ['workspace', 'report-metadata', workspace_id, '--source', 'herdr-launch',
+                       '--token', 'launch_origin=' + origin, '--ttl-ms', '30000'])
+    run(command + ['workspace', 'report-metadata', workspace_id,
+                   '--source', 'herdr-launch-kind'] + tags)
+    run(command + ['pane', 'report-metadata', created['result']['root_pane']['pane_id'],
+                   '--source', 'herdr-launch-kind'] + tags)
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (RuntimeError, OSError, ValueError, KeyError, subprocess.TimeoutExpired) as error:
+        print('\nCould not open a session: ' + str(error), file=sys.stderr)
+        if sys.stdin.isatty():
+            try:
+                input('\nPress Enter to close…')
+            except (EOFError, KeyboardInterrupt):
+                pass
+        sys.exit(1)

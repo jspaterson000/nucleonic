@@ -71,11 +71,11 @@ Know exactly how fast you're burning across every provider, account, and machine
 ### Pure-Black Obsidian Craft
 - **Calm colour hierarchy** — pure `#000000` canvas where colour belongs strictly to provider brands (`◆` Claude, `◇` Codex, `✦` Antigravity / Gemini, `◈` OpenCode, `▸` Cursor) and actionable signals (red = `needs me`, sage = `done`). Optional `NUCLEONIC_CUSTOM_ICONS=1` for custom PUA brand fonts.
 - **7-column Collapsed Icon Dock Rail** — collapse the sidebar (`Cmd+\`, `Cmd+B`, or `«`) into a sleek pure-black icon rail with full-width brand logos, status dots, active/blocked `▎` rails, telemetry trigger (`◔`), and compact machine indicators.
-- **Minimal Machines Bar** — hairline-embedded `─ machines ─` header matching `─ usage ─`, OS glyphs, active focus rail, and right-aligned live status across local and SSH hosts.
+- **Minimal Machines Bar** — hairline-embedded `─ machines ─` header matching `─ usage ─`, OS glyphs, active focus rail, dynamic height for 3+ machines, optional live CPU% pressure pills, and quiet `sleeping ○` status for on-demand cloud workers. See [`contrib/remote-workers.md`](./contrib/remote-workers.md).
 
 ### Interactive Setup & Zero-Friction Helpers
 - **`nucleonic setup`** — pure-black terminal wizard with live sidebar preview, automatic agent CLI detection, timestamped backup-before-write config generation, and a ready-to-run `~/.local/bin/nucleonic` wrapper.
-- **Privacy-first session titling** — `contrib/nucleonic-name` runs **100% locally** using a fast heuristic extractor by default (opt in to `NUCLEONIC_NAME_LLM=1` for LLM titles).
+- **Privacy-first session titling & launcher** — `contrib/nucleonic-name` runs **100% locally** using a fast heuristic extractor by default (opt in to `NUCLEONIC_NAME_LLM=1` for LLM titles); `contrib/nucleonic-launch` gives `Cmd+N` a fast repo/worktree/host picker that supports wake-on-demand remote workers.
 
 ---
 
@@ -89,7 +89,7 @@ cd nucleonic
 ./contrib/install.sh
 ```
 
-`install.sh` compiles the release binary into `~/.local/lib/nucleonic/herdr` (staying wire-compatible with existing Herdr servers and CLI tooling), installs the optional helpers (`nucleonic-usage`, `nucleonic-titles`, `nucleonic-name`, `nucleonic-telemetry`) into `~/.local/bin/`, and opens the interactive setup wizard.
+`install.sh` compiles the release binary into `~/.local/lib/nucleonic/herdr` (staying wire-compatible with existing Herdr servers and CLI tooling), installs the optional helpers (`nucleonic-usage`, `nucleonic-titles`, `nucleonic-name`, `nucleonic-telemetry`, `nucleonic-launch`) into `~/.local/bin/`, and opens the interactive setup wizard.
 
 Launch anytime:
 
@@ -189,6 +189,9 @@ Point `NUCLEONIC_USAGE_COMMAND` (or `HERDR_USAGE_COMMAND`) to any executable tha
 - `NUCLEONIC_USAGE_PROVIDERS=claude,codex` — optional comma-separated provider allowlist for `nucleonic-usage`.
 - `NUCLEONIC_CUSTOM_ICONS=1` — opt into Private Use Area brand glyphs if using a custom icon font.
 - `NUCLEONIC_NAME_LLM=1` — opt in to LLM session titling in `nucleonic-name` (default: `0`, 100% local heuristic).
+- `NUCLEONIC_HOST_METRICS_DIR=/path/to/dir` — directory holding `self.json` and `peer-<host>.json` live host CPU metrics for sidebar pills (default: `~/.local/state/compute`).
+- `NUCLEONIC_SLEEPING_HOSTS=cloud-box` — comma-separated labels of disabled on-demand cloud hosts rendered as muted `sleeping ○` instead of `disabled ○` (or configure `~/.config/nucleonic/wakeable.json`; see [`contrib/remote-workers.md`](./contrib/remote-workers.md)).
+- `NUCLEONIC_DEV_ROOT=~/dev` — default repository root scanned by `contrib/nucleonic-launch`.
 
 </details>
 

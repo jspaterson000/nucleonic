@@ -432,10 +432,11 @@ pub(super) fn render_expanded(
     } else {
         Rect::new(area.right().saturating_sub(1), area.y, 1, area.height)
     };
-    let (workspace_area, detail_area) = crate::ui::expanded_sidebar_sections(
+    let (workspace_area, detail_area) = crate::ui::expanded_sidebar_sections_for_machines(
         area,
         state.sidebar_section_split,
         config.agent_first_sidebar,
+        state.endpoints.len(),
     );
     let detail_area = super::usage::render(
         buffer,
@@ -1008,8 +1009,16 @@ fn render_machine_summaries(
         let name_w = display_width(&name).min(rect.right().saturating_sub(name_x));
         put_text(buffer, name_x, y, name_w, &name, with_bg(name_style));
 
-        // Right-aligned status dot (2 cols from edge) + quiet summary right before it.
-        let dot_color = if auth_needed { palette.red } else { color };
+        // Right-aligned status dot (2 cols from edge), optional live compute load pill
+        // right before it, and quiet session summary to the left of that.
+        let is_sleeping_devbox = offline && !auth_needed && is_wakeable_devbox(endpoint);
+        let (glyph, dot_color) = if auth_needed {
+            (glyph, palette.red)
+        } else if is_sleeping_devbox {
+            ("○", palette.surface1)
+        } else {
+            (glyph, color)
+        };
         let dot_x = rect.right().saturating_sub(2);
         if dot_x > name_x + name_w {
             put_text(
@@ -1022,12 +1031,29 @@ fn render_machine_summaries(
             );
         }
 
+        let load_badge = if !offline && !auth_needed {
+            host_compute_load(endpoint).map(|sample| compute_load_badge(sample, palette))
+        } else {
+            None
+        };
+        let mut right_edge = dot_x;
+        if let Some((load_text, load_style)) = load_badge {
+            let load_w = display_width(&load_text);
+            if right_edge > name_x + name_w + load_w + 2 {
+                let load_x = right_edge.saturating_sub(load_w + 1);
+                put_text(buffer, load_x, y, load_w, &load_text, with_bg(load_style));
+                right_edge = load_x;
+            }
+        }
+
         let (detail, detail_style, red_prefix) = if auth_needed {
             (
                 "needs sign-in".to_owned(),
                 Style::default().fg(palette.red),
                 0,
             )
+        } else if is_sleeping_devbox {
+            ("sleeping".to_owned(), Style::default().fg(palette.surface1), 0)
         } else if offline {
             (status_text.to_owned(), Style::default().fg(color), 0)
         } else {
@@ -1040,10 +1066,10 @@ fn render_machine_summaries(
             (detail, style, red_prefix)
         };
 
-        let avail = dot_x.saturating_sub(name_x + name_w + 3);
+        let avail = right_edge.saturating_sub(name_x + name_w + 3);
         let detail_w = display_width(&detail).min(avail);
         if detail_w > 0 {
-            let detail_x = dot_x.saturating_sub(detail_w + 2);
+            let detail_x = right_edge.saturating_sub(detail_w + 2);
             put_text(
                 buffer,
                 detail_x,
@@ -1192,4 +1218,255 @@ fn session_summary(endpoint: &ClientShellEndpoint, active: bool) -> (String, usi
         n => format!("{n} sessions"),
     });
     (parts.join(" · "), red_prefix)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ComputeLoadSample {
+    cpu_pct: u8,
+    mem_free_pct: u8,
+    mem_pressure: u8,
+}
+
+#[cfg(not(test))]
+#[derive(serde::Deserialize)]
+struct ComputeSelfFile {
+    #[serde(default)]
+    ts_ms: u64,
+    #[serde(default)]
+    cpu: f64,
+    #[serde(default)]
+    mem_free: f64,
+    #[serde(default)]
+    mem_pressure: u8,
+}
+
+#[cfg(not(test))]
+#[derive(serde::Deserialize)]
+struct ComputePeerFile {
+    #[serde(default)]
+    recv_ms: u64,
+    status: ComputeSelfFile,
+}
+
+fn compute_load_badge(sample: ComputeLoadSample, palette: &Palette) -> (String, Style) {
+    let text = format!("{:>2}%", sample.cpu_pct.min(99));
+    let fg = if sample.cpu_pct >= 90 || sample.mem_pressure >= 2 || sample.mem_free_pct < 12 {
+        palette.red
+    } else if sample.cpu_pct >= 75 || sample.mem_pressure == 1 || sample.mem_free_pct < 20 {
+        palette.yellow
+    } else if sample.cpu_pct == 0 {
+        palette.surface1
+    } else {
+        palette.overlay0
+    };
+    (text, Style::default().fg(fg))
+}
+
+fn parse_wakeable_labels(raw: &str) -> Vec<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    if let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) {
+        let mut out = Vec::new();
+        if let Some(arr) = val.as_array() {
+            for item in arr {
+                if let Some(s) = item.as_str() {
+                    out.push(s.trim().to_ascii_lowercase());
+                } else if let Some(s) = item.get("label").and_then(|v| v.as_str()) {
+                    out.push(s.trim().to_ascii_lowercase());
+                }
+            }
+        } else if let Some(obj) = val.as_object() {
+            if let Some(s) = obj.get("label").and_then(|v| v.as_str()) {
+                out.push(s.trim().to_ascii_lowercase());
+            }
+            if let Some(arr) = obj.get("hosts").and_then(|v| v.as_array()) {
+                for item in arr {
+                    if let Some(s) = item.as_str() {
+                        out.push(s.trim().to_ascii_lowercase());
+                    } else if let Some(s) = item.get("label").and_then(|v| v.as_str()) {
+                        out.push(s.trim().to_ascii_lowercase());
+                    }
+                }
+            }
+        }
+        out.retain(|s| !s.is_empty());
+        return out;
+    }
+    trimmed
+        .split(',')
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+#[cfg(test)]
+fn is_wakeable_devbox(_endpoint: &ClientShellEndpoint) -> bool {
+    false
+}
+
+#[cfg(not(test))]
+fn is_wakeable_devbox(endpoint: &ClientShellEndpoint) -> bool {
+    use std::sync::OnceLock;
+    static LABELS: OnceLock<Vec<String>> = OnceLock::new();
+    if endpoint.endpoint_id.is_local() {
+        return false;
+    }
+    let configured = LABELS.get_or_init(|| {
+        let mut out = Vec::new();
+        if let Ok(env_val) = std::env::var("NUCLEONIC_SLEEPING_HOSTS") {
+            out.extend(parse_wakeable_labels(&env_val));
+        }
+        if let Some(home) = std::env::var_os("HOME").map(std::path::PathBuf::from) {
+            for rel in [".config/nucleonic/wakeable.json", ".config/herdr/devbox.json"] {
+                if let Ok(raw) = std::fs::read_to_string(home.join(rel)) {
+                    out.extend(parse_wakeable_labels(&raw));
+                }
+            }
+        }
+        out
+    });
+    configured
+        .iter()
+        .any(|lbl| endpoint.label.eq_ignore_ascii_case(lbl))
+}
+
+#[cfg(test)]
+fn host_compute_load(_endpoint: &ClientShellEndpoint) -> Option<ComputeLoadSample> {
+    None
+}
+
+#[cfg(not(test))]
+fn host_compute_load(endpoint: &ClientShellEndpoint) -> Option<ComputeLoadSample> {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+    const REFRESH: Duration = Duration::from_secs(2);
+    const STALE_MS: u64 = 60_000;
+
+    static CACHE: OnceLock<Mutex<HashMap<String, (Instant, Option<ComputeLoadSample>)>>> =
+        OnceLock::new();
+
+    let key = if endpoint.endpoint_id.is_local() {
+        "__self__".to_owned()
+    } else {
+        endpoint.label.to_ascii_lowercase()
+    };
+
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock() {
+        if let Some((at, sample)) = guard.get(&key) {
+            if at.elapsed() < REFRESH {
+                return *sample;
+            }
+        }
+    }
+
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let state_dir = std::env::var_os("NUCLEONIC_HOST_METRICS_DIR")
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .map(std::path::PathBuf::from)
+                .map(|h| h.join(".local/state/compute"))
+        });
+
+    let sample = state_dir.and_then(|dir| {
+        if endpoint.endpoint_id.is_local() {
+            let bytes = std::fs::read(dir.join("self.json")).ok()?;
+            let s: ComputeSelfFile = serde_json::from_slice(&bytes).ok()?;
+            if now_ms.saturating_sub(s.ts_ms) > STALE_MS {
+                return None;
+            }
+            Some(ComputeLoadSample {
+                cpu_pct: (s.cpu * 100.0).round().clamp(0.0, 100.0) as u8,
+                mem_free_pct: s.mem_free.round().clamp(0.0, 100.0) as u8,
+                mem_pressure: s.mem_pressure,
+            })
+        } else {
+            let bytes = std::fs::read(dir.join(format!("peer-{key}.json"))).ok()?;
+            let pf: ComputePeerFile = serde_json::from_slice(&bytes).ok()?;
+            if now_ms.saturating_sub(pf.recv_ms) > STALE_MS {
+                return None;
+            }
+            Some(ComputeLoadSample {
+                cpu_pct: (pf.status.cpu * 100.0).round().clamp(0.0, 100.0) as u8,
+                mem_free_pct: pf.status.mem_free.round().clamp(0.0, 100.0) as u8,
+                mem_pressure: pf.status.mem_pressure,
+            })
+        }
+    });
+
+    if let Ok(mut guard) = cache.lock() {
+        guard.insert(key, (Instant::now(), sample));
+    }
+    sample
+}
+
+#[cfg(test)]
+mod compute_load_tests {
+    use super::*;
+
+    #[test]
+    fn compute_load_badge_scales_colour_with_pressure() {
+        let palette = Palette::terminal();
+        let (idle_text, idle_style) = compute_load_badge(
+            ComputeLoadSample {
+                cpu_pct: 0,
+                mem_free_pct: 65,
+                mem_pressure: 0,
+            },
+            &palette,
+        );
+        assert_eq!(idle_text, " 0%");
+        assert_eq!(idle_style.fg, Some(palette.surface1));
+
+        let (warm_text, warm_style) = compute_load_badge(
+            ComputeLoadSample {
+                cpu_pct: 78,
+                mem_free_pct: 40,
+                mem_pressure: 0,
+            },
+            &palette,
+        );
+        assert_eq!(warm_text, "78%");
+        assert_eq!(warm_style.fg, Some(palette.yellow));
+
+        let (hot_text, hot_style) = compute_load_badge(
+            ComputeLoadSample {
+                cpu_pct: 45,
+                mem_free_pct: 10,
+                mem_pressure: 2,
+            },
+            &palette,
+        );
+        assert_eq!(hot_text, "45%");
+        assert_eq!(hot_style.fg, Some(palette.red));
+    }
+
+    #[test]
+    fn machines_box_grows_for_three_machines() {
+        let area = Rect::new(0, 0, 48, 30);
+        let (two, _) = crate::ui::expanded_sidebar_sections_for_machines(area, 0.3, true, 2);
+        let (three, _) = crate::ui::expanded_sidebar_sections_for_machines(area, 0.3, true, 3);
+        assert_eq!(two.height, 6);
+        assert_eq!(three.height, 7);
+    }
+
+    #[test]
+    fn parse_wakeable_labels_handles_json_and_csv() {
+        assert_eq!(parse_wakeable_labels("cloud-dev, gpu-box"), vec!["cloud-dev", "gpu-box"]);
+        assert_eq!(parse_wakeable_labels(r#"{"label":"Cloud-Dev"}"#), vec!["cloud-dev"]);
+        assert_eq!(
+            parse_wakeable_labels(r#"{"hosts":["box-a", {"label":"Box-B"}]}"#),
+            vec!["box-a", "box-b"]
+        );
+        assert_eq!(parse_wakeable_labels(r#"["worker-1"]"#), vec!["worker-1"]);
+    }
 }

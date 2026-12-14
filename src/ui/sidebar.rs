@@ -73,6 +73,15 @@ pub(crate) fn expanded_sidebar_sections(
     split_ratio: f32,
     agents_first: bool,
 ) -> (Rect, Rect) {
+    expanded_sidebar_sections_for_machines(area, split_ratio, agents_first, 2)
+}
+
+pub(crate) fn expanded_sidebar_sections_for_machines(
+    area: Rect,
+    split_ratio: f32,
+    agents_first: bool,
+    machine_count: usize,
+) -> (Rect, Rect) {
     let content = Rect::new(area.x, area.y, area.width.saturating_sub(1), area.height);
     if content.is_empty() {
         return (Rect::default(), Rect::default());
@@ -93,8 +102,13 @@ pub(crate) fn expanded_sidebar_sections(
         );
     }
     // The machines box is one line per machine, so give it just what it needs
-    // (rule, header, machines, gap, footer) instead of a draggable share.
-    let workspace_height = workspace_height.min(AGENT_FIRST_MACHINES_HEIGHT);
+    // (breathing row, hairline header, machines, gap, footer) instead of a draggable share.
+    let desired = (machine_count as u16)
+        .max(2)
+        .saturating_add(4)
+        .max(AGENT_FIRST_MACHINES_HEIGHT);
+    let max_machines_height = content.height.saturating_sub(3).max(workspace_height);
+    let workspace_height = desired.min(max_machines_height).min(content.height);
     let agent_height = content.height.saturating_sub(workspace_height);
     (
         Rect::new(

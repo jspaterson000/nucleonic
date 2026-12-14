@@ -1,0 +1,151 @@
+#!/usr/bin/env python3
+"""Example on-demand AWS EC2 wake/stop/status/forward helper for Nucleonic.
+
+Copy to ~/.local/bin/cloud-dev, chmod +x, and create ~/.config/nucleonic/wakeable.json:
+
+  {
+    "hosts": [
+      {
+        "label": "cloud-dev",
+        "instance_id": "i-0123456789abcdef0",
+        "region": "us-east-1",
+        "ssh_host": "cloud-dev",
+        "wake_command": ["~/.local/bin/cloud-dev", "wake"]
+      }
+    ]
+  }
+"""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+
+if Path('/opt/homebrew/bin').is_dir():
+    os.environ['PATH'] = '/opt/homebrew/bin:' + os.environ.get('PATH', '')
+
+CFG_PATH = Path.home() / '.config/nucleonic/wakeable.json'
+
+
+def load_cfg(label=None):
+    data = json.loads(CFG_PATH.read_text())
+    hosts = data.get('hosts', [data] if data.get('instance_id') else [])
+    for h in hosts:
+        if isinstance(h, dict) and h.get('instance_id') and (label is None or h.get('label') == label):
+            return h
+    raise RuntimeError(f'No wakeable EC2 host found in {CFG_PATH}')
+
+
+def aws(cfg, *args):
+    res = subprocess.run(
+        ['aws', 'ec2', '--region', cfg['region'], *args],
+        text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    )
+    if res.returncode != 0:
+        raise RuntimeError(res.stderr.strip() or f'aws ec2 {args[0]} failed')
+    return res.stdout.strip()
+
+
+def ec2_state(cfg):
+    return aws(
+        cfg, 'describe-instances',
+        '--instance-ids', cfg['instance_id'],
+        '--query', 'Reservations[0].Instances[0].State.Name',
+        '--output', 'text',
+    )
+
+
+def ssh_ready(cfg, timeout=3):
+    res = subprocess.run(
+        ['ssh', '-o', 'BatchMode=yes', '-o', f'ConnectTimeout={timeout}',
+         '-o', 'StrictHostKeyChecking=accept-new', cfg['ssh_host'], 'true'],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+    return res.returncode == 0
+
+
+def herdr_machine_toggle(cfg, action):
+    """Enable on wake, disable on stop so Herdr never retries a sleeping cloud box."""
+    herdr = os.environ.get('HERDR_BIN_PATH', 'herdr')
+    try:
+        out = subprocess.check_output([herdr, 'machine', 'list', '--json'], text=True, stderr=subprocess.DEVNULL)
+        for m in json.loads(out):
+            if str(m.get('label', '')).lower() == str(cfg['label']).lower() and m.get('id'):
+                subprocess.run(
+                    [herdr, 'machine', action, m['id']],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                )
+                return
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+
+
+def wake(cfg, quiet=False):
+    log = (lambda msg: None) if quiet else (lambda msg: print(msg, file=sys.stderr, flush=True))
+    if ssh_ready(cfg, timeout=2):
+        herdr_machine_toggle(cfg, 'enable')
+        log(f"{cfg['label']}: already awake")
+        return
+
+    state = ec2_state(cfg)
+    if state == 'stopping':
+        log(f"{cfg['label']}: waiting for stop to finish…")
+        aws(cfg, 'wait', 'instance-stopped', '--instance-ids', cfg['instance_id'])
+        state = 'stopped'
+    if state == 'stopped':
+        log(f"{cfg['label']}: starting EC2 ({cfg['instance_id']})…")
+        aws(cfg, 'start-instances', '--instance-ids', cfg['instance_id'])
+    elif state not in ('pending', 'running'):
+        raise RuntimeError(f'Unexpected EC2 state: {state}')
+
+    deadline = time.time() + 120
+    while time.time() < deadline:
+        if ssh_ready(cfg, timeout=3):
+            herdr_machine_toggle(cfg, 'enable')
+            log(f"{cfg['label']}: ready!")
+            return
+        time.sleep(2)
+    raise RuntimeError(f"{cfg['label']} did not answer SSH within 120s")
+
+
+def main():
+    args = sys.argv[1:]
+    cmd = args[0] if args else 'status'
+    cfg = load_cfg()
+
+    if cmd == 'status':
+        state = ec2_state(cfg)
+        reachable = ssh_ready(cfg, timeout=2) if state == 'running' else False
+        print(f"{cfg['label']} ({cfg['instance_id']}, {cfg['region']}): {state} · {'reachable' if reachable else 'unreachable'}")
+        return
+    if cmd == 'wake':
+        wake(cfg, quiet='--quiet' in args)
+        return
+    if cmd == 'stop':
+        herdr_machine_toggle(cfg, 'disable')
+        state = ec2_state(cfg)
+        if state not in ('stopped', 'stopping'):
+            aws(cfg, 'stop-instances', '--instance-ids', cfg['instance_id'])
+        print(f"{cfg['label']}: stopping ({cfg['instance_id']})")
+        return
+    if cmd == 'ssh':
+        wake(cfg)
+        os.execvp('ssh', ['ssh', cfg['ssh_host'], *args[1:]])
+    if cmd == 'forward':
+        ports = args[1:] or ['3000', '8787']
+        wake(cfg)
+        fwd_args = [x for p in ports for x in ('-L', f'127.0.0.1:{p}:127.0.0.1:{p}')]
+        print(f"{cfg['label']}: forwarding localhost ports {', '.join(ports)} (Ctrl+C to stop)", file=sys.stderr)
+        os.execvp('ssh', ['ssh', '-N', *fwd_args, cfg['ssh_host']])
+
+    print('Usage: cloud-dev [status | wake [--quiet] | stop | ssh [args...] | forward [ports...]]', file=sys.stderr)
+    sys.exit(2)
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except Exception as err:
+        print(f'cloud-dev: {err}', file=sys.stderr)
+        sys.exit(1)
