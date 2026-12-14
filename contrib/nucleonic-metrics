@@ -1,0 +1,405 @@
+#!/usr/bin/env python3
+"""Lightweight host CPU/RAM metrics publisher for Nucleonic's machines bar.
+
+Populates $NUCLEONIC_HOST_METRICS_DIR (default: ~/.local/state/compute) with:
+  - self.json          Local machine snapshot
+  - peer-<label>.json  Snapshots for enabled SSH machines configured in Herdr
+
+Zero external dependencies (Python 3 standard library only, macOS + Linux).
+Disabled / sleeping cloud workers are skipped so polling never wakes them.
+
+Usage:
+  nucleonic-metrics sample
+  nucleonic-metrics once [--no-peers] [--peer LABEL=SSH_HOST ...]
+  nucleonic-metrics watch [--interval 10] [--no-peers] [--peer LABEL=SSH_HOST ...]
+"""
+
+from __future__ import annotations
+
+import argparse
+from concurrent.futures import ThreadPoolExecutor, as_completed
+import json
+import os
+from pathlib import Path
+import re
+import signal
+import subprocess
+import sys
+import time
+from typing import Any
+
+METRICS_DIR = Path(
+    os.environ.get("NUCLEONIC_HOST_METRICS_DIR")
+    or str(Path.home() / ".local" / "state" / "compute")
+)
+HERDR_BIN = os.environ.get("HERDR_BIN_PATH", "herdr")
+STALE_MS = 60_000
+
+# Fixed remote probe with zero user-interpolated inputs:
+# 1. If the remote host already maintains a fresh self.json, print it.
+# 2. Otherwise sample Linux /proc/stat (0.15s delta) + /proc/meminfo.
+REMOTE_PROBE_SH = (
+    'F="$HOME/.local/state/compute/self.json"; '
+    'if [ -r "$F" ]; then '
+    '  now=$(date +%s); mtime=$(stat -c %Y "$F" 2>/dev/null || stat -f %m "$F" 2>/dev/null || echo 0); '
+    '  if [ $((now - mtime)) -lt 55 ]; then cat "$F"; exit 0; fi; '
+    'fi; '
+    'if [ -r /proc/stat ] && [ -r /proc/meminfo ]; then '
+    '  read -r _ u1 n1 s1 i1 w1 q1 sq1 st1 _ < /proc/stat; '
+    '  sleep 0.15; '
+    '  read -r _ u2 n2 s2 i2 w2 q2 sq2 st2 _ < /proc/stat; '
+    '  awk -v u1="$u1" -v n1="$n1" -v s1="$s1" -v i1="$i1" -v w1="$w1" -v q1="$q1" -v sq1="$sq1" -v st1="$st1" '
+    '      -v u2="$u2" -v n2="$n2" -v s2="$s2" -v i2="$i2" -v w2="$w2" -v q2="$q2" -v sq2="$sq2" -v st2="$st2" '
+    '      -v ts="$(date +%s)000" '
+    '      \'/^MemTotal:/{mt=$2} /^MemAvailable:/{ma=$2} '
+    '      END { '
+    '        t1=u1+n1+s1+i1+w1+q1+sq1+st1; t2=u2+n2+s2+i2+w2+q2+sq2+st2; '
+    '        dt=t2-t1; di=(i2+w2)-(i1+w1); '
+    '        cpu=(dt>0)?(dt-di)/dt:0; if(cpu<0)cpu=0; if(cpu>1)cpu=1; '
+    '        mf=(mt>0)?(100.0*ma/mt):50.0; if(mf<0)mf=0; if(mf>100)mf=100; '
+    '        mp=(mf<12)?2:((mf<20)?1:0); '
+    '        printf "{\\"ts_ms\\":%s,\\"cpu\\":%.3f,\\"mem_free\\":%.1f,\\"mem_pressure\\":%d}\\n", ts, cpu, mf, mp; '
+    '      }\' /proc/meminfo; '
+    'fi'
+)
+
+
+def is_safe_label(label: str) -> bool:
+    return (
+        bool(label)
+        and len(label) <= 64
+        and ".." not in label
+        and all(c.isalnum() or c in "-_." for c in label)
+    )
+
+
+def is_safe_ssh_target(target: str) -> bool:
+    return bool(target) and not target.startswith("-") and not any(ch.isspace() for ch in target)
+
+
+def write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(path.parent, 0o700)
+    except OSError:
+        pass
+    tmp = path.with_suffix(f".tmp.{os.getpid()}")
+    raw = (json.dumps(payload, separators=(",", ":")) + "\n").encode("utf-8")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.write(fd, raw)
+    finally:
+        os.close(fd)
+    os.replace(tmp, path)
+
+
+def _read_linux_proc_stat() -> tuple[int, int] | None:
+    try:
+        line = Path("/proc/stat").read_text(encoding="utf-8").splitlines()[0]
+        parts = [int(x) for x in line.split()[1:9]]
+        idle = parts[3] + (parts[4] if len(parts) > 4 else 0)
+        return (sum(parts), idle)
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def sample_linux(prev_stat: tuple[int, int] | None = None) -> tuple[dict[str, Any], tuple[int, int] | None]:
+    first = prev_stat or _read_linux_proc_stat()
+    if prev_stat is None:
+        time.sleep(0.2)
+    second = _read_linux_proc_stat()
+
+    cpu = 0.0
+    if first and second:
+        dt = second[0] - first[0]
+        di = second[1] - first[1]
+        if dt > 0:
+            cpu = max(0.0, min(1.0, (dt - di) / dt))
+
+    mem_total = 0
+    mem_avail = 0
+    try:
+        for line in Path("/proc/meminfo").read_text(encoding="utf-8").splitlines():
+            if line.startswith("MemTotal:"):
+                mem_total = int(line.split()[1])
+            elif line.startswith("MemAvailable:"):
+                mem_avail = int(line.split()[1])
+    except (OSError, ValueError, IndexError):
+        pass
+
+    mem_free = round(max(0.0, min(100.0, (100.0 * mem_avail / mem_total) if mem_total > 0 else 50.0)), 1)
+    mem_pressure = 2 if mem_free < 12.0 else (1 if mem_free < 20.0 else 0)
+    sample = {
+        "ts_ms": int(time.time() * 1000),
+        "cpu": round(cpu, 3),
+        "mem_free": mem_free,
+        "mem_pressure": mem_pressure,
+    }
+    return sample, second
+
+
+def sample_macos() -> dict[str, Any]:
+    cpus = max(1, os.cpu_count() or 1)
+    cpu = 0.0
+    try:
+        out = subprocess.check_output(
+            ["ps", "-A", "-o", "%cpu"], text=True, stderr=subprocess.DEVNULL, timeout=3
+        )
+        total_pct = 0.0
+        for line in out.splitlines()[1:]:
+            line = line.strip()
+            if line:
+                try:
+                    total_pct += float(line)
+                except ValueError:
+                    pass
+        cpu = max(0.0, min(1.0, total_pct / (100.0 * cpus)))
+    except (OSError, subprocess.SubprocessError):
+        try:
+            cpu = max(0.0, min(1.0, os.getloadavg()[0] / cpus))
+        except OSError:
+            cpu = 0.0
+
+    mem_free = 50.0
+    try:
+        out = subprocess.check_output(
+            ["memory_pressure", "-Q"], text=True, stderr=subprocess.DEVNULL, timeout=3
+        )
+        m = re.search(r"free percentage:\s*(\d+(?:\.\d+)?)%", out, re.IGNORECASE)
+        if m:
+            mem_free = max(0.0, min(100.0, float(m.group(1))))
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+
+    mem_pressure = 0
+    try:
+        level = int(
+            subprocess.check_output(
+                ["sysctl", "-n", "kern.memorystatus_vm_pressure_level"],
+                text=True,
+                stderr=subprocess.DEVNULL,
+                timeout=2,
+            ).strip()
+        )
+        if level >= 4:
+            mem_pressure = 2
+        elif level >= 2:
+            mem_pressure = 1
+    except (OSError, ValueError, subprocess.SubprocessError):
+        mem_pressure = 2 if mem_free < 12.0 else (1 if mem_free < 20.0 else 0)
+
+    return {
+        "ts_ms": int(time.time() * 1000),
+        "cpu": round(cpu, 3),
+        "mem_free": round(mem_free, 1),
+        "mem_pressure": mem_pressure,
+    }
+
+
+def sample_local(prev_stat: tuple[int, int] | None = None) -> tuple[dict[str, Any], tuple[int, int] | None]:
+    if sys.platform == "darwin":
+        return sample_macos(), None
+    if sys.platform.startswith("linux"):
+        return sample_linux(prev_stat)
+    cpus = max(1, os.cpu_count() or 1)
+    try:
+        cpu = max(0.0, min(1.0, os.getloadavg()[0] / cpus))
+    except OSError:
+        cpu = 0.0
+    return {
+        "ts_ms": int(time.time() * 1000),
+        "cpu": round(cpu, 3),
+        "mem_free": 50.0,
+        "mem_pressure": 0,
+    }, None
+
+
+def discover_herdr_peers() -> list[tuple[str, str]]:
+    """Return [(lowercase_label, ssh_target)] for enabled Herdr SSH machines only."""
+    try:
+        out = subprocess.check_output(
+            [HERDR_BIN, "machine", "list", "--json"],
+            text=True,
+            stderr=subprocess.DEVNULL,
+            timeout=5,
+        )
+        machines = json.loads(out)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return []
+    peers: list[tuple[str, str]] = []
+    if not isinstance(machines, list):
+        return peers
+    for m in machines:
+        if not isinstance(m, dict) or not m.get("enabled"):
+            continue
+        label = str(m.get("label") or "").strip().lower()
+        target = str(m.get("target") or "").strip()
+        if is_safe_label(label) and is_safe_ssh_target(target):
+            peers.append((label, target))
+    return peers
+
+
+def parse_explicit_peers(raw_peers: list[str]) -> list[tuple[str, str]]:
+    peers: list[tuple[str, str]] = []
+    for spec in raw_peers:
+        if "=" in spec:
+            label, target = spec.split("=", 1)
+        else:
+            label, target = spec, spec
+        label = label.strip().lower()
+        target = target.strip()
+        if is_safe_label(label) and is_safe_ssh_target(target):
+            peers.append((label, target))
+    return peers
+
+
+def validate_sample(obj: Any) -> dict[str, Any] | None:
+    if not isinstance(obj, dict):
+        return None
+    try:
+        cpu = max(0.0, min(1.0, float(obj.get("cpu", 0.0))))
+        mem_free = max(0.0, min(100.0, float(obj.get("mem_free", 50.0))))
+        mem_pressure = max(0, min(2, int(obj.get("mem_pressure", 0))))
+        ts_ms = int(obj.get("ts_ms") or int(time.time() * 1000))
+    except (TypeError, ValueError):
+        return None
+    return {
+        "ts_ms": ts_ms,
+        "cpu": round(cpu, 3),
+        "mem_free": round(mem_free, 1),
+        "mem_pressure": mem_pressure,
+    }
+
+
+def poll_peer(label: str, target: str) -> tuple[str, dict[str, Any] | None]:
+    try:
+        res = subprocess.run(
+            [
+                "ssh",
+                "-T",
+                "-o",
+                "BatchMode=yes",
+                "-o",
+                "ConnectTimeout=3",
+                "-o",
+                "ClearAllForwardings=yes",
+                "--",
+                target,
+                REMOTE_PROBE_SH,
+            ],
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            timeout=6,
+            check=False,
+        )
+        if res.returncode != 0 or not res.stdout.strip():
+            return label, None
+        parsed = validate_sample(json.loads(res.stdout.strip().splitlines()[-1]))
+        return label, parsed
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return label, None
+
+
+def publish_once(
+    include_peers: bool,
+    explicit_peers: list[tuple[str, str]],
+    prev_stat: tuple[int, int] | None = None,
+) -> tuple[int, int] | None:
+    local, next_stat = sample_local(prev_stat)
+    write_json_atomic(METRICS_DIR / "self.json", local)
+
+    if not include_peers:
+        return next_stat
+
+    peers = explicit_peers if explicit_peers else discover_herdr_peers()
+    if not peers:
+        return next_stat
+
+    with ThreadPoolExecutor(max_workers=min(8, len(peers))) as pool:
+        futures = [pool.submit(poll_peer, label, target) for label, target in peers]
+        for fut in as_completed(futures):
+            label, status = fut.result()
+            if status is not None and is_safe_label(label):
+                write_json_atomic(
+                    METRICS_DIR / f"peer-{label}.json",
+                    {"recv_ms": int(time.time() * 1000), "status": status},
+                )
+    return next_stat
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(
+        prog="nucleonic-metrics",
+        description="Publish local and SSH peer CPU/RAM snapshots for Nucleonic's machines bar.",
+    )
+    sub = parser.add_subparsers(dest="cmd")
+
+    sub.add_parser("sample", help="Print a local host metrics JSON snapshot to stdout.")
+
+    p_once = sub.add_parser("once", help="Write self.json (and enabled peer-*.json) once.")
+    p_once.add_argument("--no-peers", action="store_true", help="Only publish local self.json.")
+    p_once.add_argument(
+        "--peer",
+        action="append",
+        default=[],
+        metavar="LABEL=SSH_HOST",
+        help="Explicit SSH peer(s) instead of querying `herdr machine list`.",
+    )
+
+    p_watch = sub.add_parser("watch", help="Continuously publish snapshots on an interval.")
+    p_watch.add_argument("--interval", type=float, default=10.0, help="Seconds between polls (min 2).")
+    p_watch.add_argument("--no-peers", action="store_true", help="Only publish local self.json.")
+    p_watch.add_argument(
+        "--peer",
+        action="append",
+        default=[],
+        metavar="LABEL=SSH_HOST",
+        help="Explicit SSH peer(s) instead of querying `herdr machine list`.",
+    )
+
+    args = parser.parse_args(argv[1:])
+    cmd = args.cmd or "once"
+
+    if cmd == "sample":
+        sample, _ = sample_local()
+        print(json.dumps(sample))
+        return 0
+
+    explicit_peers = parse_explicit_peers(getattr(args, "peer", []))
+    include_peers = not getattr(args, "no_peers", False)
+
+    if cmd == "once":
+        publish_once(include_peers=include_peers, explicit_peers=explicit_peers)
+        return 0
+
+    if cmd == "watch":
+        stop = False
+
+        def handle_stop(_signum: int, _frame: Any) -> None:
+            nonlocal stop
+            stop = True
+
+        signal.signal(signal.SIGINT, handle_stop)
+        signal.signal(signal.SIGTERM, handle_stop)
+        interval = max(2.0, float(args.interval))
+        prev_stat: tuple[int, int] | None = None
+        while not stop:
+            started = time.monotonic()
+            prev_stat = publish_once(
+                include_peers=include_peers,
+                explicit_peers=explicit_peers,
+                prev_stat=prev_stat,
+            )
+            remaining = interval - (time.monotonic() - started)
+            while remaining > 0 and not stop:
+                time.sleep(min(0.5, remaining))
+                remaining = interval - (time.monotonic() - started)
+        return 0
+
+    parser.print_help()
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv))

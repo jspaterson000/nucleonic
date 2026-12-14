@@ -24,8 +24,33 @@ APPLE, LINUX = '\uf179', '\ue712'
 METRICS_DIR = Path(
     os.environ.get('NUCLEONIC_HOST_METRICS_DIR') or str(Path.home() / '.local/state/compute')
 )
-DEV_ROOT = os.environ.get('NUCLEONIC_DEV_ROOT', 'dev')
 STALE_MS = 60_000
+
+
+def is_safe_segment(value):
+    return (
+        bool(value)
+        and value not in ('.', '..')
+        and '..' not in value
+        and all(c.isalnum() or c in '-_.' for c in value)
+    )
+
+
+def sanitize_dev_root(raw):
+    """Validate NUCLEONIC_DEV_ROOT as a safe relative path under $HOME (default: 'dev')."""
+    text = (raw or '').strip()
+    if text.startswith('~/'):
+        text = text[2:]
+    text = text.strip('/')
+    if not text:
+        return 'dev'
+    parts = text.split('/')
+    if all(is_safe_segment(p) and not p.startswith('.') for p in parts):
+        return '/'.join(parts)
+    return 'dev'
+
+
+DEV_ROOT = sanitize_dev_root(os.environ.get('NUCLEONIC_DEV_ROOT', 'dev'))
 
 
 def run(args, **kwargs):
@@ -72,23 +97,28 @@ def load_wakeable():
 def detect_repo_name(path):
     """If path is under .../<DEV_ROOT>/<repo>(/...), return <repo> for remote CWD mirroring."""
     parts = Path(path).parts
-    for i, part in enumerate(parts):
-        if part == DEV_ROOT and i + 1 < len(parts):
-            name = parts[i + 1]
-            if name and not name.startswith('.'):
+    root_parts = tuple(DEV_ROOT.split('/'))
+    n = len(root_parts)
+    for i in range(len(parts) - n):
+        if parts[i:i + n] == root_parts:
+            name = parts[i + n]
+            if is_safe_segment(name) and not name.startswith('.'):
                 return name
     return None
 
 
 def remote_target_dir(machine, repo_name):
     """Resolve ~/<DEV_ROOT>/<repo> on the remote host if it exists, otherwise $HOME."""
-    if repo_name and all(c.isalnum() or c in '-_.' for c in repo_name):
+    ssh_target = str(machine.get('target') or '').strip()
+    if not ssh_target or ssh_target.startswith('-'):
+        raise RuntimeError('Invalid remote SSH target.')
+    if repo_name and is_safe_segment(repo_name) and not repo_name.startswith('.'):
         cmd = (f'if [ -d "$HOME/{DEV_ROOT}/{repo_name}" ]; then '
                f'printf %s "$HOME/{DEV_ROOT}/{repo_name}"; else printf %s "$HOME"; fi')
     else:
         cmd = 'printf %s "$HOME"'
     target = run(['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10',
-                  '--', machine['target'], cmd], timeout=20)
+                  '--', ssh_target, cmd], timeout=20)
     if not target.startswith('/') or '\n' in target or '\r' in target:
         raise RuntimeError('Could not determine the remote target folder.')
     return target
@@ -103,7 +133,10 @@ def read_host_metrics(label, is_local):
             if now_ms - int(data.get('ts_ms', 0)) > STALE_MS:
                 return None
             return data
-        pf = json.loads((METRICS_DIR / f'peer-{label.lower()}.json').read_text())
+        key = label.lower()
+        if not is_safe_segment(key):
+            return None
+        pf = json.loads((METRICS_DIR / f'peer-{key}.json').read_text())
         if now_ms - int(pf.get('recv_ms', 0)) > STALE_MS:
             return None
         return pf.get('status')
@@ -246,7 +279,8 @@ def main():
 if __name__ == '__main__':
     try:
         main()
-    except (RuntimeError, OSError, ValueError, KeyError, subprocess.TimeoutExpired) as error:
+    except (RuntimeError, OSError, ValueError, KeyError,
+            subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
         print('\nCould not open a session: ' + str(error), file=sys.stderr)
         if sys.stdin.isatty():
             try:

@@ -16,6 +16,20 @@ When host metric snapshots exist in `$NUCLEONIC_HOST_METRICS_DIR` (defaults to `
 
 Snapshots are read directly from disk (cached every 2 s, zero subprocesses or network calls on the UI thread). If the directory does not exist, the sidebar omits the pills with zero overhead.
 
+### Quick Start with `contrib/nucleonic-metrics`
+
+`contrib/nucleonic-metrics` is a zero-dependency Python 3 helper (installed into `~/.local/bin/nucleonic-metrics` by `contrib/install.sh`) that populates `self.json` locally (macOS & Linux) and polls **enabled** SSH machines in parallel without ever waking disabled/sleeping cloud workers:
+
+```bash
+# Test local sampling
+nucleonic-metrics sample
+
+# Run in the background (or via launchd / systemd --user)
+nucleonic-metrics watch --interval 10
+```
+
+If a remote host already updates its own `~/.local/state/compute/self.json`, `nucleonic-metrics` reuses it directly; otherwise it samples `/proc/stat` and `/proc/meminfo` over SSH.
+
 ### JSON Schema
 
 - **Local host:** `$NUCLEONIC_HOST_METRICS_DIR/self.json`
@@ -62,19 +76,21 @@ If you pair your laptop with an on-demand cloud VM (for example an AWS EC2 `m7a.
 Install on your cloud worker so it powers off cleanly after 15 minutes of inactivity (with a 10-minute boot grace period):
 
 ```bash
-# /usr/local/bin/cloud-dev-idle-check
 #!/usr/bin/env bash
+# Save as /usr/local/bin/cloud-dev-idle-check (chmod 755)
 set -euo pipefail
 STATE_FILE=/run/cloud-dev-idle-count
-GRACE_SECS=600   # 10 min after boot
-IDLE_LIMIT=3     # 3 x 5 min = 15 min consecutive idle
+HERDR_USER="${HERDR_USER:-ubuntu}"  # non-root user running Herdr on the VM
+GRACE_SECS=600                      # 10 min after boot
+IDLE_LIMIT=3                        # 3 x 5 min = 15 min consecutive idle
 
 [ "$(awk '{print int($1)}' /proc/uptime)" -lt "$GRACE_SECS" ] && { echo 0 > "$STATE_FILE"; exit 0; }
 
 busy=""
 [ -n "$(who 2>/dev/null || true)" ] && busy="ssh"
-if [ -z "$busy" ] && command -v herdr >/dev/null 2>&1; then
-  herdr pane list --json 2>/dev/null | grep -qiE '"(working|blocked)"' && busy="agent"
+if [ -z "$busy" ] && id "$HERDR_USER" >/dev/null 2>&1; then
+  runuser -u "$HERDR_USER" -- sh -lc 'command -v herdr >/dev/null 2>&1 && herdr pane list --json 2>/dev/null' \
+    | grep -qiE '"(working|blocked)"' && busy="agent"
 fi
 if [ -z "$busy" ] && awk -v l="$(awk '{print $2}' /proc/loadavg)" 'BEGIN { exit !(l >= 0.40) }'; then
   busy="load"
@@ -91,6 +107,13 @@ echo "$count" > "$STATE_FILE"
 ```
 
 Schedule with a 5-minute systemd timer (`OnBootSec=5min`, `OnUnitActiveSec=5min`).
+
+### Security Checklist for Cloud Workers
+
+- **Restrict config permissions:** `chmod 600 ~/.config/nucleonic/wakeable.json` (and keep `wakeable.json` strictly local — never commit it).
+- **Least-privilege AWS IAM:** Scope the laptop IAM user/role strictly to `ec2:DescribeInstances`, `ec2:StartInstances`, and `ec2:StopInstances` on your single worker instance ARN. Do not place AWS credentials on the cloud worker itself.
+- **No public inbound ports:** Connect over a private overlay (Tailscale or Cloudflare Tunnel + WARP) with an empty cloud inbound security group and `ufw default deny incoming`.
+- **Loopback-only port forwarding:** `contrib/nucleonic-cloud-wake.example forward` binds strictly to `127.0.0.1` so remote dev servers are never exposed on your LAN.
 
 ---
 

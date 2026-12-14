@@ -92,7 +92,80 @@ FILLER_WORDS = {
     "no",
     "thanks",
 }
-RETITLE_COOLDOWN_S = 15 * 60
+RETITLE_COOLDOWN_S = 5 * 60
+RETITLE_BURST_PROMPTS = 3
+SHORT_ACK_RE = re.compile(
+    r"^(yes|yep|yeah|ok|okay|sure|nice|cool|great|thanks|thank you|"
+    r"go ahead|keep going|continue|looks good|lgtm|sounds good|do it|"
+    r"where are we at|status|all good|done)[\s.!?,]*$",
+    re.IGNORECASE,
+)
+
+
+def first_word(name: str) -> str:
+    tokens = re.findall(r"[A-Za-z0-9]+", (name or "").lower())
+    for tok in tokens:
+        if tok not in ("the", "a", "an") and len(tok) > 1:
+            return tok
+    return tokens[0] if tokens else ""
+
+
+def prefixes_collide(a: str, b: str) -> bool:
+    """True for identical, >=4-char stem prefix, or <=1-edit >=5-char leading words."""
+    a, b = first_word(a), first_word(b)
+    if not a or not b:
+        return False
+    if a == b:
+        return True
+    shorter, longer = (a, b) if len(a) <= len(b) else (b, a)
+    if len(shorter) >= 4 and longer.startswith(shorter):
+        return True
+    if min(len(a), len(b)) >= 5 and abs(len(a) - len(b)) <= 1:
+        i = j = diffs = 0
+        while i < len(a) and j < len(b):
+            if a[i] == b[j]:
+                i += 1
+                j += 1
+            else:
+                diffs += 1
+                if diffs > 1:
+                    return False
+                if len(a) > len(b):
+                    i += 1
+                elif len(b) > len(a):
+                    j += 1
+                else:
+                    i += 1
+                    j += 1
+        diffs += (len(a) - i) + (len(b) - j)
+        return diffs <= 1
+    return False
+
+
+def format_turns(messages: list[str]) -> str:
+    substantive = [
+        (i + 1, m)
+        for i, m in enumerate(messages)
+        if len(m) >= 20 and not SHORT_ACK_RE.match(m)
+    ] or [(i + 1, m) for i, m in enumerate(messages)]
+    if len(substantive) <= 8:
+        return "\n".join(f"- [#{idx}] {m[:260]}" for idx, m in substantive)
+    tail = substantive[-4:]
+    earlier_pool = substantive[:-4]
+    meaty = [(idx, m) for idx, m in earlier_pool if len(m) >= 60]
+    earlier = meaty if len(meaty) >= 4 else earlier_pool
+    head = earlier[:2]
+    middle = earlier[2:]
+    if len(middle) <= 4:
+        mid_pick = middle
+    else:
+        step = len(middle) / 4
+        mid_pick = [middle[int(i * step)] for i in range(4)]
+    lines = ["Earlier thread:"]
+    lines.extend(f"- [#{idx}] {m[:260]}" for idx, m in head + mid_pick)
+    lines.append("Most recent turns (only switch topic if 2-3+ consecutive turns pivoted to a new workstream):")
+    lines.extend(f"- [#{idx}] {m[:260]}" for idx, m in tail)
+    return "\n".join(lines)
 
 
 def load_cache() -> dict[str, dict[str, Any]]:
@@ -163,17 +236,33 @@ def heuristic_title(messages: list[str]) -> str:
     return ""
 
 
-def llm_title(messages: list[str]) -> str:
+def llm_title(
+    messages: list[str],
+    siblings: list[str] | None = None,
+    avoid_prefix: str = "",
+) -> str:
     # Strictly opt-in: never send transcript text to an external model by default.
     if os.environ.get("NUCLEONIC_NAME_LLM", "0") != "1":
         return ""
-    snippet = "\n".join(f"- {strip_noise(m)[:240]}" for m in messages[:4] if strip_noise(m))
+    snippet = format_turns(messages)
     if not snippet:
         return ""
+    sib_line = "; ".join(siblings or []) or "(none)"
+    avoid_line = (
+        f'PREFIX COLLISION: Another active session already starts with "{avoid_prefix}". '
+        f'Do NOT start with "{avoid_prefix}" or any spelling variant — lead with the distinct task or component.\n'
+        if avoid_prefix
+        else ""
+    )
     prompt = (
-        "Write a plain 2 to 4 word sidebar title for this coding session.\n"
+        "Write a plain 2 to 4 word sidebar title (at most 32 chars) for this coding session.\n"
         "Rules: sentence case, no colon, no quotes, no trailing period, "
         "no generic words like 'Continuing previous conversation' or 'Plan'.\n"
+        "Avoid starting with the same first word as another active session in the list below.\n"
+        "Keep the main thread if only the final 1 turn is a side question or quick detour; "
+        "update if the last 2-3+ consecutive turns pivoted to a new sustained workstream.\n"
+        f"Other active sessions: {sib_line}\n"
+        f"{avoid_line}"
         f"Messages:\n{snippet}\nTitle:"
     )
 
@@ -181,7 +270,16 @@ def llm_title(messages: list[str]) -> str:
     if claude_bin:
         try:
             res = subprocess.run(
-                [claude_bin, "-p", "--model", "haiku", "--no-session-persistence", prompt],
+                [
+                    claude_bin,
+                    "-p",
+                    "--model",
+                    "haiku",
+                    "--tools",
+                    "",
+                    "--no-session-persistence",
+                    prompt,
+                ],
                 capture_output=True,
                 text=True,
                 timeout=12,
@@ -189,7 +287,7 @@ def llm_title(messages: list[str]) -> str:
             )
             if res.returncode == 0:
                 title = clean_title(res.stdout)
-                if title:
+                if title and (not avoid_prefix or not prefixes_collide(title, avoid_prefix)):
                     return title
         except (OSError, subprocess.SubprocessError):
             pass
@@ -222,8 +320,6 @@ def read_claude_user_messages(jsonl_path: Path) -> list[str]:
                 cleaned = strip_noise(text)
                 if len(cleaned) >= 8:
                     messages.append(cleaned)
-                    if len(messages) >= 5:
-                        break
     except OSError:
         return []
     return messages
@@ -257,8 +353,6 @@ def read_codex_user_messages(jsonl_path: Path) -> list[str]:
                 cleaned = strip_noise(text)
                 if len(cleaned) >= 8:
                     messages.append(cleaned)
-                    if len(messages) >= 5:
-                        break
     except OSError:
         return []
     return messages
@@ -291,22 +385,15 @@ def refresh_names(limit: int = 16) -> int:
     now = time.time()
     processed = 0
     max_per_run = 4 if os.environ.get("NUCLEONIC_NAME_LLM", "0") == "1" else limit
+    recent = discover_recent_transcripts(limit=limit)
+    recent_ids = [sid for _, sid, _, _ in recent]
 
-    for kind, session_id, path, mtime in discover_recent_transcripts(limit=limit):
+    for kind, session_id, path, mtime in recent:
         if processed >= max_per_run:
             break
         existing = cache.get(session_id)
-        if isinstance(existing, dict):
-            if existing.get("source") == "user":
-                continue
-            updated_at = float(existing.get("updated_at") or 0.0)
-            # Once titled, never churn on every write; at most refresh once after cooldown
-            # if the first title was generated from a single prompt.
-            if existing.get("title"):
-                if int(existing.get("prompt_count") or 2) >= 2:
-                    continue
-                if now - updated_at < RETITLE_COOLDOWN_S:
-                    continue
+        if isinstance(existing, dict) and existing.get("source") == "user":
+            continue
 
         messages = (
             read_claude_user_messages(path)
@@ -315,7 +402,31 @@ def refresh_names(limit: int = 16) -> int:
         )
         if not messages:
             continue
-        title = llm_title(messages) or heuristic_title(messages)
+
+        if isinstance(existing, dict) and existing.get("title"):
+            updated_at = float(existing.get("updated_at") or 0.0)
+            prev_count = int(existing.get("prompt_count") or 0)
+            delta = len(messages) - prev_count
+            # Refresh only when real new prompts arrived (either 1->2+ or burst of >=3 or cooldown).
+            if delta <= 0:
+                continue
+            if prev_count >= 2 and delta < RETITLE_BURST_PROMPTS and now - updated_at < RETITLE_COOLDOWN_S:
+                continue
+
+        siblings = sorted({
+            str(cache[sid].get("title") or "").strip()
+            for sid in recent_ids
+            if sid != session_id and isinstance(cache.get(sid), dict) and cache[sid].get("title")
+        })
+        cur_title = str(existing.get("title") or "").strip() if isinstance(existing, dict) else ""
+        avoid_prefix = ""
+        if cur_title:
+            for sib in siblings:
+                if prefixes_collide(cur_title, sib):
+                    avoid_prefix = first_word(sib)
+                    break
+
+        title = llm_title(messages, siblings=siblings, avoid_prefix=avoid_prefix) or heuristic_title(messages)
         if not title:
             continue
         cache[session_id] = {

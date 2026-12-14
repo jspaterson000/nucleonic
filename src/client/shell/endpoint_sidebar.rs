@@ -1,4 +1,4 @@
-use super::render::{display_width, put_right_text, put_text, ShellRenderState};
+use super::render::{ShellRenderState, display_width, put_right_text, put_text};
 use super::*;
 
 fn collapsed_groups_for_endpoint<'a>(
@@ -908,7 +908,7 @@ fn render_endpoint_row(
 ///
 /// ─ machines ───────────────────────────────────
 /// ▎  Mac                       8 · 1 working  ●
-///    Nebula                            idle   ●
+///    Worker                            idle   ●
 ///
 ///   + new  ⌘N                           menu  «
 fn render_machine_summaries(
@@ -1053,7 +1053,11 @@ fn render_machine_summaries(
                 0,
             )
         } else if is_sleeping_devbox {
-            ("sleeping".to_owned(), Style::default().fg(palette.surface1), 0)
+            (
+                "sleeping".to_owned(),
+                Style::default().fg(palette.surface1),
+                0,
+            )
         } else if offline {
             (status_text.to_owned(), Style::default().fg(color), 0)
         } else {
@@ -1319,7 +1323,10 @@ fn is_wakeable_devbox(endpoint: &ClientShellEndpoint) -> bool {
             out.extend(parse_wakeable_labels(&env_val));
         }
         if let Some(home) = std::env::var_os("HOME").map(std::path::PathBuf::from) {
-            for rel in [".config/nucleonic/wakeable.json", ".config/herdr/devbox.json"] {
+            for rel in [
+                ".config/nucleonic/wakeable.json",
+                ".config/herdr/devbox.json",
+            ] {
                 if let Ok(raw) = std::fs::read_to_string(home.join(rel)) {
                     out.extend(parse_wakeable_labels(&raw));
                 }
@@ -1330,6 +1337,14 @@ fn is_wakeable_devbox(endpoint: &ClientShellEndpoint) -> bool {
     configured
         .iter()
         .any(|lbl| endpoint.label.eq_ignore_ascii_case(lbl))
+}
+
+fn is_safe_metrics_key(key: &str) -> bool {
+    !key.is_empty()
+        && !key.contains("..")
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
 }
 
 #[cfg(test)]
@@ -1390,6 +1405,9 @@ fn host_compute_load(endpoint: &ClientShellEndpoint) -> Option<ComputeLoadSample
                 mem_pressure: s.mem_pressure,
             })
         } else {
+            if !is_safe_metrics_key(&key) {
+                return None;
+            }
             let bytes = std::fs::read(dir.join(format!("peer-{key}.json"))).ok()?;
             let pf: ComputePeerFile = serde_json::from_slice(&bytes).ok()?;
             if now_ms.saturating_sub(pf.recv_ms) > STALE_MS {
@@ -1461,12 +1479,28 @@ mod compute_load_tests {
 
     #[test]
     fn parse_wakeable_labels_handles_json_and_csv() {
-        assert_eq!(parse_wakeable_labels("cloud-dev, gpu-box"), vec!["cloud-dev", "gpu-box"]);
-        assert_eq!(parse_wakeable_labels(r#"{"label":"Cloud-Dev"}"#), vec!["cloud-dev"]);
+        assert_eq!(
+            parse_wakeable_labels("cloud-dev, gpu-box"),
+            vec!["cloud-dev", "gpu-box"]
+        );
+        assert_eq!(
+            parse_wakeable_labels(r#"{"label":"Cloud-Dev"}"#),
+            vec!["cloud-dev"]
+        );
         assert_eq!(
             parse_wakeable_labels(r#"{"hosts":["box-a", {"label":"Box-B"}]}"#),
             vec!["box-a", "box-b"]
         );
         assert_eq!(parse_wakeable_labels(r#"["worker-1"]"#), vec!["worker-1"]);
+    }
+
+    #[test]
+    fn metrics_key_rejects_path_traversal() {
+        assert!(is_safe_metrics_key("cloud-dev"));
+        assert!(is_safe_metrics_key("worker_1.local"));
+        assert!(!is_safe_metrics_key(""));
+        assert!(!is_safe_metrics_key("../secret"));
+        assert!(!is_safe_metrics_key("a/b"));
+        assert!(!is_safe_metrics_key(r"a\b"));
     }
 }

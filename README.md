@@ -89,7 +89,7 @@ cd nucleonic
 ./contrib/install.sh
 ```
 
-`install.sh` compiles the release binary into `~/.local/lib/nucleonic/herdr` (staying wire-compatible with existing Herdr servers and CLI tooling), installs the optional helpers (`nucleonic-usage`, `nucleonic-titles`, `nucleonic-name`, `nucleonic-telemetry`, `nucleonic-launch`) into `~/.local/bin/`, and opens the interactive setup wizard.
+`install.sh` compiles the release binary into `~/.local/lib/nucleonic/herdr` (staying wire-compatible with existing Herdr servers and CLI tooling), installs the optional helpers (`nucleonic-usage`, `nucleonic-titles`, `nucleonic-name`, `nucleonic-telemetry`, `nucleonic-launch`, `nucleonic-metrics`) into `~/.local/bin/`, and opens the interactive setup wizard.
 
 Launch anytime:
 
@@ -191,7 +191,7 @@ Point `NUCLEONIC_USAGE_COMMAND` (or `HERDR_USAGE_COMMAND`) to any executable tha
 - `NUCLEONIC_NAME_LLM=1` — opt in to LLM session titling in `nucleonic-name` (default: `0`, 100% local heuristic).
 - `NUCLEONIC_HOST_METRICS_DIR=/path/to/dir` — directory holding `self.json` and `peer-<host>.json` live host CPU metrics for sidebar pills (default: `~/.local/state/compute`).
 - `NUCLEONIC_SLEEPING_HOSTS=cloud-box` — comma-separated labels of disabled on-demand cloud hosts rendered as muted `sleeping ○` instead of `disabled ○` (or configure `~/.config/nucleonic/wakeable.json`; see [`contrib/remote-workers.md`](./contrib/remote-workers.md)).
-- `NUCLEONIC_DEV_ROOT=~/dev` — default repository root scanned by `contrib/nucleonic-launch`.
+- `NUCLEONIC_DEV_ROOT=dev` — folder name relative to `$HOME` (e.g. `dev` for `~/dev`) mirrored across remote hosts by `contrib/nucleonic-launch`.
 
 </details>
 
