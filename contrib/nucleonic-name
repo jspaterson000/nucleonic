@@ -97,13 +97,13 @@ RETITLE_BURST_PROMPTS = 2
 TITLE_SYSTEM_PROMPT = (
     "You name one coding session for a sidebar header. Reply with the name ONLY.\n"
     "Rules:\n"
-    "- 2 to 3 words preferred (max 4 words, 30 chars). Sentence case.\n"
-    "- Plain umbrella label — NO colons, NO quotes, NO trailing period, NO Title Case.\n"
-    "- Name the HIGHEST-LEVEL overarching topic, feature area, or goal the session is focused on NOW — "
-    "zoom OUT above narrow bug fixes, micro-tweaks, or specific sub-steps.\n"
+    "- 2 to 4 words (max 34 chars). Sentence case (keep acronyms & proper nouns like AWS, iOS, PR, QA, API, SSO).\n"
+    "- Plain label — NO colons, NO quotes, NO trailing period, NO Title Case.\n"
+    "- Be SPECIFIC AND HIGH-LEVEL: ALWAYS keep concrete customer/client/org/product/system names (who or what it's for) "
+    "while keeping the job high-level rather than a narrow micro-step (e.g. 'Acme & Beta data load', NOT generic 'Production data load').\n"
     "- Avoid starting with the same first word as another active session listed below.\n"
-    "- Stay current: ignore a single quick side question or detour, but DO update the title promptly when "
-    "the last 2+ substantive turns shifted to a new overarching task, feature, or release.\n"
+    "- Stay current: ignore a single quick side detour, but DO update promptly when "
+    "the last 2+ substantive turns shifted to a new overarching task, client, feature, or release.\n"
     "- Never output vague meta-names ('Continuing previous conversation', 'Follow up', 'Plan', 'Session')."
 )
 SHORT_ACK_RE = re.compile(

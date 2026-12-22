@@ -40,7 +40,7 @@ SOURCE_ID = "nucleonic-titles"
 TTL_MS = 30_000
 REFRESH_S = 10.0
 TAIL_BYTES = 256 * 1024
-MAX_HEADER_CHARS = 30
+MAX_HEADER_CHARS = 34
 MAX_FOCUS_LEN = 56
 INTEL_WORKING_REFRESH_S = 90.0
 INTEL_WORKING_MIN_BYTES = 16 * 1024
@@ -52,27 +52,31 @@ TRUNK_BRANCHES = {"main", "master", "HEAD", ""}
 INTEL_SYSTEM_PROMPT = (
     "You maintain the sidebar Header and live Focus subtitle for a coding agent session.\n"
     'Return STRICT JSON ONLY (no markdown, no explanation): {"header": "...", "focus": "..." or null}\n\n'
-    "HEADER rules (highest-level umbrella):\n"
-    "- 2 to 3 words preferred (max 4 words, 30 chars). Plain sentence case (keep acronyms like AWS, iOS, PR, QA, API, SSO).\n"
+    "HEADER rules (specific + high-level — instant recognition in 0.5 seconds):\n"
+    "- 2 to 4 words (max 34 chars). Plain sentence case (keep acronyms & proper nouns like AWS, iOS, PR, QA, API, SSO).\n"
     "- No colons, quotes, periods, or Title Case. Never name the AI tool (Claude, Codex, Gemini) unless configuring it.\n"
-    "- Name the HIGHEST-LEVEL overarching project, feature area, or initiative this session is focused on NOW — "
-    "zoom OUT above narrow bug fixes, micro-tweaks, or single sub-steps.\n"
+    "- ALWAYS preserve concrete anchors — customer/client/org names, product/app names, specific features, or systems! "
+    "High-level does NOT mean vague or generic.\n"
+    "  * NEVER drop WHO or WHICH specific thing the work is for (e.g. 'Production data load' is BAD if it hides who for -> 'Acme & Beta data load' is GOOD; "
+    "'Sidebar status' is vague -> 'Nucleonic sidebar UX' is GOOD; 'Workspace tabs' hides what's broken -> 'Workspace tab layout' is GOOD).\n"
+    "  * When two client/org names are involved, abbreviate neatly with '&' or '/' if needed to stay within 34 chars.\n"
+    "- Keep the scope high-level (overarching initiative/feature/client workstream), NOT a micro-step or single prompt tweak.\n"
     "- Use ALL dossier evidence (recent prompts, agent plan checklist, assistant narrative, git branch, touched files) — "
     "do NOT get misled by vague prompts like 'fix this' or 'go ahead'.\n"
     "- Stay current: ignore a single quick side detour ('restart app', 'copy to clipboard'), "
-    "but DO update the header promptly when the session moved on to a new overarching task, feature, or release.\n"
+    "but DO update the header promptly when the session moved on to a new overarching task, client, feature, or release.\n"
     "- NEVER start with the same first word (or 4-char stem) as any title in 'Other open headers'.\n"
     "- If 'Header locked by user' is set, return that exact header verbatim.\n\n"
     "FOCUS rules (high-level status or what's-done / what's-next BEYOND the header):\n"
     "- 3 to 7 words (hard max 52 chars). Plain English, sentence case, no first person ('I ...'), no quotes, no trailing period.\n"
-    "- NEVER repeat or rephrase the subject already named in your Header! Add ONLY the macro phase, last big thing completed, or what's next.\n"
+    "- NEVER repeat or rephrase the subject/names already in your Header! Add ONLY the macro phase, last big thing completed, or what's next.\n"
     "  Good pairs:\n"
-    "  * Header 'Cloud migration' -> Focus 'Rolling out Stage 1 cutover' (working)\n"
-    "  * Header 'Cloud migration' -> Focus 'Prep done, ready for cutover' (idle/done)\n"
-    "  * Header 'Form editing' -> Focus 'Shipped to prod, checks passed' (idle/done)\n"
-    "  * Header 'Workspace tabs' -> Focus 'Testing layout fix locally' (working)\n"
+    "  * Header 'Cloud migration' -> Focus 'Deploying Stage 1, building DB' (working)\n"
+    "  * Header 'Acme & Beta data load' -> Focus 'Both live orgs audited clean' (idle/done)\n"
+    "  * Header 'Form editing release' -> Focus 'Shipped to prod, checks passed' (idle/done)\n"
+    "  * Header 'Workspace tab layout' -> Focus 'Fix committed, verified locally' (idle/done)\n"
+    "  * Header 'Nucleonic sidebar UX' -> Focus 'Refining headers and status lines' (working)\n"
     "  * Header 'Billing exports' -> Focus 'Needs deploy approval' (blocked)\n"
-    "  * Header 'Customer data' -> Focus 'Live orgs audited clean' (idle/done)\n"
     "- Zoom WAY OUT from micro-steps, housekeeping, or raw shell commands.\n"
     "- Match State:\n"
     "  * working: active present participle of what it is ACTUALLY doing right now (check plan checklist & latest assistant progress).\n"
@@ -311,7 +315,7 @@ def _tidy_header(name: str) -> str:
     name = (name or "").strip(" \"'`.*-–—")
     name = re.sub(r"\s*:\s*", " ", name)
     name = " ".join(name.split())
-    if not name or len(name) > MAX_HEADER_CHARS + 6 or len(name.split()) > 5:
+    if not name or len(name) > MAX_HEADER_CHARS + 6 or len(name.split()) > 6:
         return ""
     low = name.lower()
     if low in BAD_HEADERS or low.startswith(("continuing ", "continue ")):
