@@ -5,6 +5,7 @@
 //! mirrored via pane metadata tokens.
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
@@ -105,6 +106,10 @@ pub(super) struct TriageEntry {
 /// Flag-only entries of sessions not live for this many days are dropped.
 const STALE_DAYS: u32 = 7;
 
+/// Suppress auto-generated focus subtitles on background working sessions you
+/// stepped out of within this window (you still remember what they are doing).
+pub(super) const AUTO_FOCUS_AWAY_WINDOW: Duration = Duration::from_secs(180);
+
 impl TriageEntry {
     /// Only automatic flags (done / seen): nothing the user chose.
     fn is_flag_only(&self) -> bool {
@@ -153,6 +158,11 @@ pub(super) struct TriageState {
     last_status: HashMap<String, AgentStatus>,
     #[serde(skip)]
     dismissed_done_seq: HashMap<String, u64>,
+    /// Client-local timestamp of the last time you were viewing each session.
+    /// Used to keep recently visited working sessions calm (2 lines) until you
+    /// have been away for `AUTO_FOCUS_AWAY_WINDOW` or the session finishes/blocks.
+    #[serde(skip)]
+    last_visited: HashMap<String, Instant>,
 }
 
 impl TriageState {
@@ -297,27 +307,27 @@ impl TriageState {
             self.save();
         }
         if let Some(tab) = &focused_tab {
-            // Every finished pane on screen in this tab, not only the focused one.
+            let now = Instant::now();
+            // Every pane visible on screen in the focused tab counts as visited now.
             for agent in agents
                 .iter()
                 .filter(|agent| &agent.tab_id == tab && agent.agent.is_some())
             {
+                let key = Self::key_for(endpoint_id, agent);
+                let fb = Self::fallback_key(endpoint_id, &agent.pane_id);
+                self.last_visited.insert(key.clone(), now);
+                self.last_visited.insert(fb.clone(), now);
                 let entry = self.resolve(endpoint_id, agent);
                 if self.effective_status(endpoint_id, agent, &entry) != AgentStatus::Done {
                     continue;
                 }
-                let key = Self::key_for(endpoint_id, agent);
                 if !self
                     .viewing_done
                     .iter()
                     .any(|(e, _, k, _)| *e == endpoint && *k == key)
                 {
-                    self.viewing_done.push((
-                        endpoint.clone(),
-                        tab.clone(),
-                        key,
-                        Self::fallback_key(endpoint_id, &agent.pane_id),
-                    ));
+                    self.viewing_done
+                        .push((endpoint.clone(), tab.clone(), key, fb));
                 }
             }
         }
@@ -544,6 +554,38 @@ impl TriageState {
         }
         self.save();
         entry
+    }
+
+    /// Whether you were viewing this session within `AUTO_FOCUS_AWAY_WINDOW`.
+    /// Keeps working sessions you just stepped out of clean (2 lines) until
+    /// you have been away for a few minutes or the session finishes/blocks.
+    pub(super) fn visited_recently(
+        &self,
+        endpoint_id: &ClientEndpointId,
+        agent: &ClientShellAgent,
+    ) -> bool {
+        self.visited_recently_at(endpoint_id, agent, Instant::now())
+    }
+
+    pub(super) fn visited_recently_at(
+        &self,
+        endpoint_id: &ClientEndpointId,
+        agent: &ClientShellAgent,
+        now: Instant,
+    ) -> bool {
+        let key = Self::key_for(endpoint_id, agent);
+        let fb = Self::fallback_key(endpoint_id, &agent.pane_id);
+        let last = self
+            .last_visited
+            .get(&key)
+            .or_else(|| self.last_visited.get(&fb))
+            .copied();
+        last.is_some_and(|at| now.saturating_duration_since(at) < AUTO_FOCUS_AWAY_WINDOW)
+    }
+
+    #[cfg(test)]
+    pub(super) fn record_visit_at(&mut self, key: String, at: Instant) {
+        self.last_visited.insert(key, at);
     }
 
     /// Effective display status: keeps `Done` sticky across focus/clicks while

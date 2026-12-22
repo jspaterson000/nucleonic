@@ -149,8 +149,12 @@ rows = [["state_icon", "$session_title"], ["state_text", "$agent_icon"]]
         detail.contains("\u{f5003} sonnet"),
         "expected spaced 󵀃 sonnet: {detail:?}"
     );
-    let row_cells = &frame.cells[(alpha + 1) * frame.width as usize..(alpha + 2) * frame.width as usize];
-    let icon_pos = row_cells.iter().position(|c| c.symbol == "\u{f5003}").unwrap();
+    let row_cells =
+        &frame.cells[(alpha + 1) * frame.width as usize..(alpha + 2) * frame.width as usize];
+    let icon_pos = row_cells
+        .iter()
+        .position(|c| c.symbol == "\u{f5003}")
+        .unwrap();
     // Claude orange RGB(218, 119, 86) = 0xda7756.
     assert_eq!(row_cells[icon_pos].fg & 0xFF_FF_FF, 0xda_77_56);
     // Model word "sonnet" starts 2 cells after the icon, tinted in soft Claude orange.
@@ -169,14 +173,20 @@ fn rapid_next_agent_steps_through_rows_without_waiting_for_snapshot() {
     let mut out1 = ClientShellInput::default();
     assert!(state.handle_endpoint_navigation(crate::input::KeybindAction::NextAgent, &mut out1));
     assert_eq!(
-        state.pending_agent_focus.as_ref().map(|(_, p, _)| p.as_str()),
+        state
+            .pending_agent_focus
+            .as_ref()
+            .map(|(_, p, _)| p.as_str()),
         Some("pane_s1")
     );
     // Second Option+Down before server snapshot confirms pane_s1 advances to pane_s2.
     let mut out2 = ClientShellInput::default();
     assert!(state.handle_endpoint_navigation(crate::input::KeybindAction::NextAgent, &mut out2));
     assert_eq!(
-        state.pending_agent_focus.as_ref().map(|(_, p, _)| p.as_str()),
+        state
+            .pending_agent_focus
+            .as_ref()
+            .map(|(_, p, _)| p.as_str()),
         Some("pane_s2")
     );
 }
@@ -841,8 +851,8 @@ fn compact_later_session_with_note_shows_marker_and_hover_tooltip() {
 }
 
 #[test]
-fn auto_focus_displays_when_no_note_and_manual_note_overrides_it() {
-    let mut state = state_with_sessions(&["alpha"]);
+fn auto_focus_displays_selectively_and_manual_note_overrides_it() {
+    let mut state = state_with_sessions(&["alpha", "beta"]);
     let config: Config = toml::from_str(
         r#"
 [ui.sidebar.agents]
@@ -856,33 +866,52 @@ rows = [["state_icon", "$session_title"], ["state_text", "$agent_icon"]]
     state.config = shell;
     state.sidebar_width = 36;
 
-    let auto_text = "Fixing PDF tax rounding — running full integration test suite";
+    // Make session 0 focused (should hide auto-focus) and session 1 unfocused & working
+    // with no recent visit (should show quiet auto-focus).
+    let auto_text = "Doing a prod release — waiting for canary metrics";
     let mut next = state.snapshot.as_deref().unwrap().clone();
+    next.agents[0].focused = true;
+    next.agents[0].agent_status = AgentStatus::Working;
     next.agents[0]
+        .tokens
+        .push(("session_focus".into(), "Polishing sidebar layout".into()));
+    next.agents[1].focused = false;
+    next.agents[1].agent_status = AgentStatus::Working;
+    next.agents[1]
         .tokens
         .push(("session_focus".into(), auto_text.into()));
     state.set_snapshot(Box::new(next));
 
     let frame = state.compose(110, 40).expect("frame with auto focus");
+    // Focused session stays clean (2 lines, no auto-focus hit).
+    assert!(
+        !state
+            .hits
+            .agent_note_rows
+            .iter()
+            .any(|(_, ep, pid)| *ep == ClientEndpointId::Local && pid == "pane_s0"),
+        "focused session should not show auto-focus noise"
+    );
+    // Unfocused working session (not recently visited) shows quiet auto-focus aligned at col 4.
     let focus_rect = state
         .hits
         .agent_note_rows
         .iter()
-        .find(|(_, ep, pid)| *ep == ClientEndpointId::Local && pid == "pane_s0")
-        .expect("auto focus line hit")
+        .find(|(_, ep, pid)| *ep == ClientEndpointId::Local && pid == "pane_s1")
+        .expect("auto focus line hit for unfocused working session")
         .0;
     let line: String = frame.cells[usize::from(focus_rect.y) * usize::from(frame.width)
         ..usize::from(focus_rect.y) * usize::from(frame.width) + 36]
         .iter()
         .map(|c| c.symbol.as_str())
         .collect();
-    assert!(line.contains("› Fixing PDF tax rounding"), "{line:?}");
+    assert!(line.starts_with("    Doing a prod release"), "{line:?}");
 
     // Hovering auto-focus shows floating "focus" card with the full untruncated text.
     mouse(
         &mut state,
         MouseEventKind::Moved,
-        focus_rect.x + 4,
+        focus_rect.x + 6,
         focus_rect.y,
     );
     let hovered = state.compose(110, 40).expect("hovered focus frame");
@@ -893,11 +922,10 @@ rows = [["state_icon", "$session_title"], ["state_text", "$agent_icon"]]
         .collect::<Vec<_>>()
         .join("\n");
     assert!(hovered_text.contains(" focus "), "{hovered_text}");
-    assert!(hovered_text.contains("full integration"), "{hovered_text}");
-    assert!(hovered_text.contains("test suite"), "{hovered_text}");
+    assert!(hovered_text.contains("canary metrics"), "{hovered_text}");
 
     // Adding a manual note overrides the auto-focus line and switches marker/card to "note".
-    let agent = state.snapshot.as_deref().unwrap().agents[0].clone();
+    let agent = state.snapshot.as_deref().unwrap().agents[1].clone();
     let key = super::super::triage::TriageState::key_for(&ClientEndpointId::Local, &agent);
     let fb =
         super::super::triage::TriageState::fallback_key(&ClientEndpointId::Local, &agent.pane_id);
@@ -914,7 +942,10 @@ rows = [["state_icon", "$session_title"], ["state_text", "$agent_icon"]]
         .iter()
         .map(|c| c.symbol.as_str())
         .collect();
-    assert!(pinned_line.contains("↳ Pinned manual reminder"), "{pinned_line:?}");
+    assert!(
+        pinned_line.starts_with("    ↳ Pinned manual reminder"),
+        "{pinned_line:?}"
+    );
     let pinned_full: String = pinned
         .cells
         .chunks(pinned.width as usize)
@@ -925,16 +956,29 @@ rows = [["state_icon", "$session_title"], ["state_text", "$agent_icon"]]
 
     // Clearing the manual note falls right back to live auto-focus.
     let base = state.triage.resolve(&ClientEndpointId::Local, &agent);
-    state.triage.set_note(key, fb, base, None);
+    state.triage.set_note(key.clone(), fb, base, None);
     let restored = state.compose(110, 40).expect("restored focus frame");
-    let restored_line: String = restored.cells
-        [usize::from(focus_rect.y) * usize::from(restored.width)
-            ..usize::from(focus_rect.y) * usize::from(restored.width) + 36]
+    let restored_line: String = restored.cells[usize::from(focus_rect.y)
+        * usize::from(restored.width)
+        ..usize::from(focus_rect.y) * usize::from(restored.width) + 36]
         .iter()
         .map(|c| c.symbol.as_str())
         .collect();
     assert!(
-        restored_line.contains("› Fixing PDF tax rounding"),
+        restored_line.starts_with("    Doing a prod release"),
         "{restored_line:?}"
+    );
+
+    // Visiting the session recently suppresses its auto-focus while still Working,
+    // keeping the row clean until the away window elapses or it finishes/blocks.
+    state.triage.record_visit_at(key, std::time::Instant::now());
+    let _ = state.compose(110, 40).expect("recently visited frame");
+    assert!(
+        !state
+            .hits
+            .agent_note_rows
+            .iter()
+            .any(|(_, ep, pid)| *ep == ClientEndpointId::Local && pid == "pane_s1"),
+        "recently visited working session should stay clean (2 lines)"
     );
 }

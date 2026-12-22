@@ -92,8 +92,20 @@ FILLER_WORDS = {
     "no",
     "thanks",
 }
-RETITLE_COOLDOWN_S = 5 * 60
-RETITLE_BURST_PROMPTS = 3
+RETITLE_COOLDOWN_S = 2 * 60
+RETITLE_BURST_PROMPTS = 2
+TITLE_SYSTEM_PROMPT = (
+    "You name one coding session for a sidebar header. Reply with the name ONLY.\n"
+    "Rules:\n"
+    "- 2 to 3 words preferred (max 4 words, 30 chars). Sentence case.\n"
+    "- Plain umbrella label — NO colons, NO quotes, NO trailing period, NO Title Case.\n"
+    "- Name the HIGHEST-LEVEL overarching topic, feature area, or goal the session is focused on NOW — "
+    "zoom OUT above narrow bug fixes, micro-tweaks, or specific sub-steps.\n"
+    "- Avoid starting with the same first word as another active session listed below.\n"
+    "- Stay current: ignore a single quick side question or detour, but DO update the title promptly when "
+    "the last 2+ substantive turns shifted to a new overarching task, feature, or release.\n"
+    "- Never output vague meta-names ('Continuing previous conversation', 'Follow up', 'Plan', 'Session')."
+)
 SHORT_ACK_RE = re.compile(
     r"^(yes|yep|yeah|ok|okay|sure|nice|cool|great|thanks|thank you|"
     r"go ahead|keep going|continue|looks good|lgtm|sounds good|do it|"
@@ -150,20 +162,13 @@ def format_turns(messages: list[str]) -> str:
     ] or [(i + 1, m) for i, m in enumerate(messages)]
     if len(substantive) <= 8:
         return "\n".join(f"- [#{idx}] {m[:260]}" for idx, m in substantive)
-    tail = substantive[-4:]
-    earlier_pool = substantive[:-4]
+    tail = substantive[-6:]
+    earlier_pool = substantive[:-6]
     meaty = [(idx, m) for idx, m in earlier_pool if len(m) >= 60]
-    earlier = meaty if len(meaty) >= 4 else earlier_pool
-    head = earlier[:2]
-    middle = earlier[2:]
-    if len(middle) <= 4:
-        mid_pick = middle
-    else:
-        step = len(middle) / 4
-        mid_pick = [middle[int(i * step)] for i in range(4)]
-    lines = ["Earlier thread:"]
-    lines.extend(f"- [#{idx}] {m[:260]}" for idx, m in head + mid_pick)
-    lines.append("Most recent turns (only switch topic if 2-3+ consecutive turns pivoted to a new workstream):")
+    earlier = (meaty if len(meaty) >= 2 else earlier_pool)[:2]
+    lines = ["Earlier opening context (background only — do not stick to this if the session moved on):"]
+    lines.extend(f"- [#{idx}] {m[:220]}" for idx, m in earlier)
+    lines.append("Most recent turns (name the highest-level overarching topic these focus on NOW):")
     lines.extend(f"- [#{idx}] {m[:260]}" for idx, m in tail)
     return "\n".join(lines)
 
@@ -254,13 +259,7 @@ def llm_title(
         if avoid_prefix
         else ""
     )
-    prompt = (
-        "Write a plain 2 to 4 word sidebar title (at most 32 chars) for this coding session.\n"
-        "Rules: sentence case, no colon, no quotes, no trailing period, "
-        "no generic words like 'Continuing previous conversation' or 'Plan'.\n"
-        "Avoid starting with the same first word as another active session in the list below.\n"
-        "Keep the main thread if only the final 1 turn is a side question or quick detour; "
-        "update if the last 2-3+ consecutive turns pivoted to a new sustained workstream.\n"
+    user_prompt = (
         f"Other active sessions: {sib_line}\n"
         f"{avoid_line}"
         f"Messages:\n{snippet}\nTitle:"
@@ -268,29 +267,66 @@ def llm_title(
 
     claude_bin = shutil.which("claude")
     if claude_bin:
-        try:
-            res = subprocess.run(
+        env = {
+            k: v
+            for k, v in os.environ.items()
+            if not k.startswith("HERDR_") and k not in ("ANTHROPIC_MODEL", "CLAUDECODE")
+        }
+        CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        attempts = [
+            (
                 [
                     claude_bin,
                     "-p",
                     "--model",
-                    "haiku",
+                    os.environ.get("NUCLEONIC_NAME_MODEL", "haiku"),
+                    "--tools",
+                    "",
+                    "--strict-mcp-config",
+                    "--disable-slash-commands",
+                    "--no-session-persistence",
+                    "--setting-sources",
+                    "",
+                    "--system-prompt",
+                    TITLE_SYSTEM_PROMPT,
+                    "--output-format",
+                    "text",
+                ],
+                user_prompt,
+            ),
+            (
+                [
+                    claude_bin,
+                    "-p",
+                    "--model",
+                    os.environ.get("NUCLEONIC_NAME_MODEL", "haiku"),
                     "--tools",
                     "",
                     "--no-session-persistence",
-                    prompt,
+                    "--output-format",
+                    "text",
                 ],
-                capture_output=True,
-                text=True,
-                timeout=12,
-                check=False,
-            )
-            if res.returncode == 0:
-                title = clean_title(res.stdout)
-                if title and (not avoid_prefix or not prefixes_collide(title, avoid_prefix)):
-                    return title
-        except (OSError, subprocess.SubprocessError):
-            pass
+                f"{TITLE_SYSTEM_PROMPT}\n\n{user_prompt}",
+            ),
+        ]
+        for cmd, stdin_text in attempts:
+            try:
+                res = subprocess.run(
+                    cmd,
+                    input=stdin_text,
+                    capture_output=True,
+                    text=True,
+                    timeout=20,
+                    env=env,
+                    cwd=str(CACHE_PATH.parent),
+                    check=False,
+                )
+                if res.returncode == 0 and res.stdout.strip():
+                    title = clean_title(res.stdout)
+                    if title and (not avoid_prefix or not prefixes_collide(title, avoid_prefix)):
+                        return title
+            except (OSError, subprocess.SubprocessError):
+                break
     return ""
 
 

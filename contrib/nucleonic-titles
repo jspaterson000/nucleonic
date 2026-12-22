@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
-"""Metadata, model-badge, and live focus publisher for Nucleonic's agent-first sidebar.
+"""Metadata, model-badge, high-level header, and live focus publisher for Nucleonic.
 
 Polls `herdr api snapshot` and publishes pane metadata tokens via
 `pane report-metadata`:
   - `agent_icon`:    provider glyph (crisp Unicode by default, or PUA with NUCLEONIC_CUSTOM_ICONS=1)
   - `model`:         short public model label (e.g. "opus", "sonnet", "gpt-5.4", "gemini-2.5")
-  - `session_title`: short 2-4 word task title from `nucleonic-name` (respects right-click Rename/Re-title)
-  - `session_focus`: concise live 1-line status of what the session was asked to do and is
-                     focusing on right now (shown under the header; manual notes override it)
+  - `session_title`: high-level 2-3 word umbrella header (respects right-click Rename/Re-title)
+  - `session_focus`: optional 3-5 word macro phase caption beyond the header (manual notes override it)
 
 Privacy:
-  - Runs 100% locally by default using a fast mtime-cached transcript extractor.
-  - Opt-in concise LLM refinement runs only when `NUCLEONIC_NAME_LLM=1`.
+  - Runs 100% locally by default using a fast mtime-cached Session Dossier extractor.
+  - Opt-in joint LLM synthesis (Header + Focus in one structured call with Sonnet -> Haiku ->
+    Codex ephemeral fallback) runs only when `NUCLEONIC_NAME_LLM=1`.
 
 Run once with `--once` or continuously as a background daemon (default).
 """
@@ -32,11 +32,55 @@ CACHE_PATH = Path(
     os.environ.get("NUCLEONIC_NAMES_CACHE")
     or Path.home() / ".cache" / "nucleonic" / "session-names.json"
 )
+FOCUS_CACHE_PATH = Path(
+    os.environ.get("NUCLEONIC_FOCUS_CACHE")
+    or Path.home() / ".cache" / "nucleonic" / "session-focus.json"
+)
 SOURCE_ID = "nucleonic-titles"
 TTL_MS = 30_000
 REFRESH_S = 10.0
-TAIL_BYTES = 96 * 1024
-MAX_FOCUS_LEN = 78
+TAIL_BYTES = 256 * 1024
+MAX_HEADER_CHARS = 30
+MAX_FOCUS_LEN = 46
+INTEL_WORKING_REFRESH_S = 90.0
+INTEL_WORKING_MIN_BYTES = 16 * 1024
+INTEL_SETTLED_COOLDOWN_S = 20.0
+INTEL_PLAN_COOLDOWN_S = 15.0
+INTEL_PROMPT_DEBOUNCE_S = 6.0
+TRUNK_BRANCHES = {"main", "master", "HEAD", ""}
+
+INTEL_SYSTEM_PROMPT = (
+    "You maintain the sidebar Header and optional live Focus subtitle for a coding agent session.\n"
+    'Return STRICT JSON ONLY (no markdown, no explanation): {"header": "...", "focus": "..." or null}\n\n'
+    "HEADER rules (highest-level umbrella):\n"
+    "- 2 to 3 words preferred (max 4 words, 30 chars). Plain sentence case (keep acronyms like AWS, iOS, PR, QA, API, SSO).\n"
+    "- No colons, quotes, periods, or Title Case. Never name the AI tool (Claude, Codex, Gemini) unless configuring it.\n"
+    "- Name the HIGHEST-LEVEL overarching project, feature area, or initiative this session is focused on NOW — "
+    "zoom OUT above narrow bug fixes, micro-tweaks, or single sub-steps.\n"
+    "- Use ALL dossier evidence (recent prompts, agent plan checklist, assistant narrative, git branch, touched files) — "
+    "do NOT get misled by vague prompts like 'fix this' or 'go ahead'.\n"
+    "- Stay current: ignore a single quick side detour ('restart app', 'copy to clipboard'), "
+    "but DO update the header promptly when the session moved on to a new overarching task, feature, or release.\n"
+    "- NEVER start with the same first word (or 4-char stem) as any title in 'Other open headers'.\n"
+    "- If 'Header locked by user' is set, return that exact header verbatim.\n\n"
+    "FOCUS rules (optional current macro phase BEYOND the header):\n"
+    "- 3 to 5 words (hard max 42 chars), ONE cohesive idea — NEVER join two clauses with a semicolon or 'and'.\n"
+    "- Plain English, sentence case, no first person ('I ...'), no quotes, no trailing period.\n"
+    "- NEVER repeat or rephrase the subject already named in your Header! Add ONLY the current macro phase, milestone, outcome, or decision needed.\n"
+    "  Good pairs:\n"
+    "  * Header 'Cloud migration' -> Focus 'Pushing prod API image'\n"
+    "  * Header 'Form editing' -> Focus 'Doing a prod release'\n"
+    "  * Header 'Workspace tabs' -> Focus 'Testing layout fix locally'\n"
+    "  * Header 'Billing exports' -> Focus 'Needs deploy approval' (when blocked)\n"
+    "  * Header 'Customer data' -> Focus 'Live audit complete' (when settled)\n"
+    "- Zoom WAY OUT from micro-steps, housekeeping, or raw shell commands.\n"
+    "- Match State:\n"
+    "  * working: active present participle of what it is ACTUALLY doing right now (check plan checklist & latest assistant progress).\n"
+    "  * blocked: the specific high-level decision or approval needed (read the blocked screen snippet!).\n"
+    "  * idle/done: concise resting outcome or review state.\n"
+    '- Return "focus": null if the Header already says everything with no distinct current phase to add.\n'
+    "- Keep previous header/focus if still accurate so the sidebar stays calm."
+)
 
 
 def safe_float(value: Any, default: float) -> float:
@@ -74,6 +118,21 @@ CUSTOM_PUA_GLYPHS = {
     "cursor": "▸",
 }
 
+BAD_HEADERS = {
+    "continuing previous conversation",
+    "continue previous conversation",
+    "previous conversation",
+    "new session",
+    "new conversation",
+    "general help",
+    "quick question",
+    "follow up",
+    "follow-up",
+    "untitled",
+    "session",
+    "task",
+}
+
 NOISE_PREFIXES = (
     "/",
     "!",
@@ -93,7 +152,7 @@ NOISE_PREFIXES = (
 SHORT_ACK_RE = re.compile(
     r"^(yes|yep|yeah|ok|okay|sure|nice|cool|great|thanks|thank you|"
     r"go ahead|keep going|continue|looks good|lgtm|sounds good|do it|"
-    r"yes please.*|please do.*|all good|done)[\s.!?,]*$",
+    r"yes please.*|please do.*|all good|done|status|where are we at)[\s.!?,]*$",
     re.IGNORECASE,
 )
 FILLER_LEAD_RE = re.compile(
@@ -109,7 +168,13 @@ ASSISTANT_PREAMBLE_RE = re.compile(
 )
 
 _transcript_paths: dict[tuple[str, str], Path] = {}
-_focus_cache: dict[tuple[str, str], tuple[tuple[int, int, str], str]] = {}
+_tail_exec_cache: dict[tuple[str, str], tuple[tuple[int, int], dict[str, Any]]] = {}
+_hist_prompts_cache: dict[Path, tuple[tuple[int, int], dict[str, list[str]]]] = {}
+_agy_prompts_cache: dict[Path, tuple[tuple[int, int], list[str]]] = {}
+_git_branch_cache: dict[str, tuple[float, str | None]] = {}
+_focus_store: dict[str, dict[str, Any]] = {}
+_prompt_seen: dict[tuple[str, str], float] = {}
+_focus_disk_loaded = False
 
 
 def use_custom_icons() -> bool:
@@ -169,6 +234,54 @@ def name_bin() -> str | None:
     return shutil.which("nucleonic-name")
 
 
+def _load_focus_store() -> None:
+    global _focus_disk_loaded
+    if _focus_disk_loaded:
+        return
+    _focus_disk_loaded = True
+    try:
+        data = json.loads(FOCUS_CACHE_PATH.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            for sid, item in data.items():
+                if isinstance(item, dict) and (item.get("focus") or item.get("none")):
+                    _focus_store[sid] = item
+    except (OSError, ValueError):
+        pass
+
+
+def _save_focus_store() -> None:
+    try:
+        FOCUS_CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        items = sorted(
+            _focus_store.items(),
+            key=lambda kv: float(kv[1].get("synth_wall") or 0.0),
+            reverse=True,
+        )[:64]
+        tmp = FOCUS_CACHE_PATH.with_suffix(f".{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(dict(items), indent=2) + "\n", encoding="utf-8")
+        os.replace(tmp, FOCUS_CACHE_PATH)
+    except OSError:
+        pass
+
+
+def load_name_cache() -> dict[str, dict[str, Any]]:
+    try:
+        data = json.loads(CACHE_PATH.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_name_cache(data: dict[str, dict[str, Any]]) -> None:
+    try:
+        CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        tmp = CACHE_PATH.with_suffix(f".{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        os.replace(tmp, CACHE_PATH)
+    except OSError:
+        pass
+
+
 def _clean_text(raw: str) -> str:
     text = raw or ""
     m = re.search(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", text, flags=re.S)
@@ -185,13 +298,81 @@ def _clean_text(raw: str) -> str:
 
 
 def _trim_focus(text: str, limit: int = MAX_FOCUS_LEN) -> str:
-    text = " ".join((text or "").split()).strip(" .,-—:;·")
+    text = " ".join((text or "").split()).strip(" .,-—:;·\"'`")
     if len(text) <= limit:
         return text
     cut = text[: limit - 1].rsplit(" ", 1)[0].rstrip(" ,;:-—")
     if len(cut) < limit // 2:
         cut = text[: limit - 1].rstrip()
     return cut + "…"
+
+
+def _tidy_header(name: str) -> str:
+    name = (name or "").strip(" \"'`.*-–—")
+    name = re.sub(r"\s*:\s*", " ", name)
+    name = " ".join(name.split())
+    if not name or len(name) > MAX_HEADER_CHARS + 6 or len(name.split()) > 5:
+        return ""
+    low = name.lower()
+    if low in BAD_HEADERS or low.startswith(("continuing ", "continue ")):
+        return ""
+    return name
+
+
+def _first_word(name: str) -> str:
+    for tok in re.findall(r"[A-Za-z0-9]+", (name or "").lower()):
+        if tok not in ("the", "a", "an") and len(tok) > 1:
+            return tok
+    return ""
+
+
+def _prefixes_collide(a: str, b: str) -> bool:
+    a, b = _first_word(a), _first_word(b)
+    if not a or not b:
+        return False
+    if a == b:
+        return True
+    shorter, longer = (a, b) if len(a) <= len(b) else (b, a)
+    return len(shorter) >= 4 and longer.startswith(shorter)
+
+
+def _compact_path(raw_path: str) -> str:
+    p = (raw_path or "").strip().strip("\"'")
+    if not p:
+        return ""
+    parts = [seg for seg in p.replace("\\", "/").split("/") if seg]
+    if len(parts) >= 2:
+        return f"{parts[-2]}/{parts[-1]}"
+    return parts[-1] if parts else ""
+
+
+def _git_branch_for_cwd(cwd: str) -> str | None:
+    if not cwd or not os.path.isdir(cwd):
+        return None
+    m = re.search(r"/worktrees/([^/]+(?:/[^/]+)?)", cwd)
+    if m:
+        return m.group(1)
+    now = time.monotonic()
+    hit = _git_branch_cache.get(cwd)
+    if hit and now - hit[0] < 30.0:
+        return hit[1]
+    branch: str | None = None
+    try:
+        res = subprocess.run(
+            ["git", "-C", cwd, "rev-parse", "--abbrev-ref", "HEAD"],
+            capture_output=True,
+            text=True,
+            timeout=2,
+            check=False,
+        )
+        if res.returncode == 0:
+            b = res.stdout.strip()
+            if b and b not in TRUNK_BRANCHES:
+                branch = b
+    except (OSError, subprocess.SubprocessError):
+        pass
+    _git_branch_cache[cwd] = (now, branch)
+    return branch
 
 
 def _distill_request(text: str) -> str:
@@ -208,80 +389,7 @@ def _distill_request(text: str) -> str:
     chosen = chosen.strip()
     if chosen and chosen[0].islower():
         chosen = chosen[0].upper() + chosen[1:]
-    return _trim_focus(chosen, 64)
-
-
-def _distill_reply(text: str, prefer_question: bool = False) -> str:
-    lines = [
-        _clean_text(ln.lstrip("-•*0123456789.) "))
-        for ln in (text or "").splitlines()
-    ]
-    lines = [ln for ln in lines if len(ln) >= 12 and not ASSISTANT_PREAMBLE_RE.match(ln)]
-    if not lines:
-        return ""
-    if prefer_question:
-        for ln in reversed(lines):
-            if "?" in ln:
-                for sent in reversed(re.split(r"(?<=[.!?])\s+", ln)):
-                    if "?" in sent and len(sent) >= 10:
-                        return _trim_focus(sent, 72)
-    return _trim_focus(lines[0], 72)
-
-
-def _compact_cmd(cmd: str) -> str:
-    cmd = " ".join((cmd or "").split()).strip()
-    if not cmd:
-        return "command"
-    # Skip leading `cd <dir> &&` / `export ... &&` wrappers to surface the actual command.
-    while True:
-        m = re.match(r"^(?:cd|export|set)\s+[^&;]+?(?:&&|;)\s*(.*)$", cmd)
-        if m and m.group(1):
-            cmd = m.group(1).strip()
-        else:
-            break
-    for sep in (" && ", "; ", " | "):
-        if sep in cmd:
-            cmd = cmd.split(sep, 1)[0].strip()
-    parts = cmd.split()
-    if parts and parts[0] in ("env", "npx", "pnpm", "uv", "mise"):
-        return " ".join(parts[:3])[:36]
-    return " ".join(parts[:2])[:32]
-
-
-def _summarize_tool(name: str, inp: dict[str, Any]) -> str:
-    low = (name or "").lower()
-    if low in ("edit", "write", "multiedit", "edit_file", "write_file"):
-        path = str(inp.get("file_path") or inp.get("Path") or inp.get("path") or "")
-        base = Path(path).name if path else ""
-        return f"Editing {base}" if base else "Editing file"
-    if low in ("read", "read_file"):
-        path = str(inp.get("file_path") or inp.get("Path") or inp.get("path") or "")
-        base = Path(path).name if path else ""
-        return f"Reading {base}" if base else "Reading file"
-    if low in ("grep", "glob", "grep_search", "find_by_name"):
-        pat = str(inp.get("pattern") or inp.get("Query") or "")[:24]
-        return f"Searching {pat}" if pat else "Searching codebase"
-    if low in ("bash", "run_command", "exec_command", "shell"):
-        desc = str(inp.get("description") or inp.get("toolSummary") or "").strip()
-        if desc:
-            return _trim_focus(desc, 48)
-        cmd = str(inp.get("command") or inp.get("CommandLine") or inp.get("cmd") or "")
-        return f"Running {_compact_cmd(cmd)}"
-    if low == "apply_patch":
-        patch = str(inp.get("input") or inp.get("patch") or "")
-        m = re.search(r"\*\*\* (?:Update|Add|Delete) File:\s*(\S+)", patch)
-        base = Path(m.group(1)).name if m else ""
-        return f"Editing {base}" if base else "Applying patch"
-    if low in ("agent", "task", "invoke_subagent"):
-        desc = str(inp.get("description") or inp.get("Role") or "").strip()
-        return _trim_focus(desc, 44) if desc else "Running subagent"
-    if low in ("websearch", "search_web", "webfetch"):
-        q = str(inp.get("query") or inp.get("url") or "")[:28]
-        return f"Searching {q}" if q else "Web lookup"
-    if low.startswith("mcp__"):
-        short = low.split("__")[-1].replace("_", " ")
-        return _trim_focus(short.capitalize(), 36)
-    return ""
+    return _trim_focus(chosen, MAX_FOCUS_LEN)
 
 
 def _find_transcript(session_id: str, kind: str) -> Path | None:
@@ -313,8 +421,155 @@ def _find_transcript(session_id: str, kind: str) -> Path | None:
     return found
 
 
-def _tail_records(path: Path) -> list[dict[str, Any]]:
-    records: list[dict[str, Any]] = []
+def _history_prompts_by_session(path: Path, id_key: str, text_key: str) -> dict[str, list[str]]:
+    try:
+        st = path.stat()
+    except OSError:
+        return {}
+    sig = (st.st_mtime_ns, st.st_size)
+    hit = _hist_prompts_cache.get(path)
+    if hit and hit[0] == sig:
+        return hit[1]
+    by_sid: dict[str, list[str]] = {}
+    seen: dict[str, set[str]] = {}
+    try:
+        with path.open("r", encoding="utf-8", errors="ignore") as fh:
+            for line in fh:
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                sid = row.get(id_key)
+                if not sid:
+                    continue
+                raw = str(row.get(text_key) or "").strip()
+                if any(raw.lower().startswith(p) for p in NOISE_PREFIXES):
+                    continue
+                cleaned = _clean_text(raw)[:320]
+                if len(cleaned) < 8:
+                    continue
+                s_set = seen.setdefault(sid, set())
+                if cleaned not in s_set:
+                    s_set.add(cleaned)
+                    by_sid.setdefault(sid, []).append(cleaned)
+    except OSError:
+        return {}
+    _hist_prompts_cache[path] = (sig, by_sid)
+    return by_sid
+
+
+def _session_user_prompts(session_id: str, kind: str) -> list[str]:
+    home = Path.home()
+    if kind in ("agy", "antigravity", "antigravity-cli"):
+        tpath = home / ".gemini/antigravity-cli/brain" / session_id / ".system_generated/logs/transcript.jsonl"
+        try:
+            st = tpath.stat()
+        except OSError:
+            return []
+        sig = (st.st_mtime_ns, st.st_size)
+        hit = _agy_prompts_cache.get(tpath)
+        if hit and hit[0] == sig:
+            return hit[1]
+        prompts: list[str] = []
+        seen: set[str] = set()
+        try:
+            with tpath.open("r", encoding="utf-8", errors="ignore") as fh:
+                for line in fh:
+                    if '"USER_INPUT"' not in line and '"type": "USER_INPUT"' not in line:
+                        continue
+                    try:
+                        row = json.loads(line)
+                    except ValueError:
+                        continue
+                    if row.get("type") != "USER_INPUT":
+                        continue
+                    cleaned = _clean_text(str(row.get("content") or ""))[:320]
+                    if len(cleaned) < 8 or any(cleaned.lower().startswith(p) for p in NOISE_PREFIXES):
+                        continue
+                    if cleaned not in seen:
+                        seen.add(cleaned)
+                        prompts.append(cleaned)
+        except OSError:
+            return []
+        _agy_prompts_cache[tpath] = (sig, prompts)
+        return prompts
+    if kind == "claude":
+        prompts = []
+        seen = set()
+        for hpath in (home / ".claude/history.jsonl", home / ".claude-2/history.jsonl"):
+            for p in _history_prompts_by_session(hpath, "sessionId", "display").get(session_id, ()):
+                if p not in seen:
+                    seen.add(p)
+                    prompts.append(p)
+        return prompts
+    if kind == "codex":
+        return list(
+            _history_prompts_by_session(home / ".codex/history.jsonl", "session_id", "text").get(
+                session_id, ()
+            )
+        )
+    return []
+
+
+def _format_plan_steps(items: Any, title_keys: tuple[str, ...]) -> tuple[list[str], str]:
+    if isinstance(items, str):
+        try:
+            items = json.loads(items)
+        except ValueError:
+            return [], ""
+    if not isinstance(items, list):
+        return [], ""
+    formatted: list[str] = []
+    active_step = ""
+    done_count = 0
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        st = str(item.get("status") or "").lower()
+        label = ""
+        for k in title_keys:
+            v = str(item.get(k) or "").strip()
+            if v:
+                label = _trim_focus(v, 54)
+                break
+        if not label:
+            continue
+        if st in ("done", "completed"):
+            done_count += 1
+            formatted.append(f"✓ {label}")
+        elif st == "in_progress":
+            active_step = label
+            formatted.append(f"→ {label}")
+        elif st in ("pending", "todo", "not_started"):
+            formatted.append(f"○ {label}")
+    if not formatted:
+        return [], ""
+    return formatted[:8], f"{done_count}/{len(formatted)}:{active_step}"
+
+
+def _extract_tail_execution(session_id: str, kind: str, cwd: str) -> dict[str, Any]:
+    empty: dict[str, Any] = {
+        "plan": [],
+        "plan_sig": "",
+        "replies": [],
+        "touched": [],
+        "subagents": [],
+        "branch": _git_branch_for_cwd(cwd),
+        "size": 0,
+        "tail_users": [],
+    }
+    path = _find_transcript(session_id, kind)
+    if not path:
+        return empty
+    try:
+        st = path.stat()
+    except OSError:
+        return empty
+    sig = (st.st_mtime_ns, st.st_size)
+    key = (kind, session_id)
+    hit = _tail_exec_cache.get(key)
+    if hit and hit[0] == sig:
+        return hit[1]
     try:
         with path.open("rb") as fh:
             fh.seek(0, os.SEEK_END)
@@ -322,75 +577,92 @@ def _tail_records(path: Path) -> list[dict[str, Any]]:
             start = max(0, size - TAIL_BYTES)
             fh.seek(start)
             raw = fh.read().decode("utf-8", errors="ignore")
-        lines = raw.splitlines()
-        if start > 0 and lines:
-            lines = lines[1:]
-        for line in lines:
-            try:
-                rec = json.loads(line)
-                if isinstance(rec, dict):
-                    records.append(rec)
-            except ValueError:
-                continue
     except OSError:
-        return []
-    return records
+        return empty
+    lines = raw.splitlines()
+    if start > 0 and lines:
+        lines = lines[1:]
 
+    plan: list[str] = []
+    plan_sig = ""
+    replies: list[str] = []
+    touched: list[str] = []
+    subagents: list[str] = []
+    tail_users: list[str] = []
+    branch: str | None = None
 
-def extract_live_focus(session_id: str, kind: str, status: str) -> str:
-    """Build a concise live 1-line focus string from the session transcript tail."""
-    path = _find_transcript(session_id, kind)
-    if not path:
-        return ""
-    try:
-        st = path.stat()
-    except OSError:
-        return ""
-    sig = (st.st_mtime_ns, st.st_size, status)
-    key = (kind, session_id)
-    cached = _focus_cache.get(key)
-    if cached and cached[0] == sig:
-        return cached[1]
+    def add_touched(raw_p: str) -> None:
+        cp = _compact_path(raw_p)
+        if cp and cp not in touched:
+            touched.append(cp)
 
-    records = _tail_records(path)
-    last_user = ""
-    prev_user = ""
-    live_step = ""
-    live_tool = ""
-    last_reply = ""
-
-    def record_user(raw_text: str) -> None:
-        nonlocal last_user, prev_user, live_tool
-        cleaned = _clean_text(raw_text)
-        if not cleaned or any(cleaned.lower().startswith(p) for p in NOISE_PREFIXES):
+    def add_reply(raw_txt: str) -> None:
+        cleaned = _clean_text(raw_txt)
+        if len(cleaned) < 16 or ASSISTANT_PREAMBLE_RE.match(cleaned):
             return
-        if SHORT_ACK_RE.match(cleaned) and last_user:
-            return
-        if len(cleaned) >= 8:
-            prev_user = last_user
-            last_user = cleaned
-            live_tool = ""
+        clipped = cleaned[:260]
+        if not replies or replies[-1] != clipped:
+            replies.append(clipped)
 
-    for rec in records:
+    def inspect_tool(name: Any, inp: Any) -> None:
+        nonlocal plan, plan_sig
+        low = str(name or "").lower()
+        if not isinstance(inp, dict):
+            return
+        if low == "todowrite":
+            p, ps = _format_plan_steps(inp.get("todos") or [], ("activeForm", "content"))
+            if p:
+                plan, plan_sig = p, ps
+        elif low == "update_plan":
+            p, ps = _format_plan_steps(inp.get("plan") or [], ("step",))
+            if p:
+                plan, plan_sig = p, ps
+        elif low == "update_steps":
+            p, ps = _format_plan_steps(inp.get("steps") or [], ("title",))
+            if p:
+                plan, plan_sig = p, ps
+        elif low in ("edit", "write", "multiedit", "edit_file", "write_file"):
+            add_touched(str(inp.get("file_path") or inp.get("Path") or inp.get("path") or ""))
+        elif low == "apply_patch":
+            patch = str(inp.get("input") or inp.get("patch") or "")
+            for m in re.finditer(r"\*\*\* (?:Update|Add|Delete) File:\s*(\S+)", patch):
+                add_touched(m.group(1))
+        elif low in ("agent", "task", "invoke_subagent"):
+            role = str(inp.get("Role") or inp.get("description") or "").strip()
+            if role and role not in subagents:
+                subagents.append(_trim_focus(role, 40))
+
+    for line in lines:
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(rec, dict):
+            continue
         rtype = rec.get("type")
         if kind == "claude":
             if rec.get("isSidechain"):
                 continue
-            if rtype == "last-prompt" and not last_user:
-                record_user(str(rec.get("lastPrompt") or ""))
-            elif rtype == "user":
+            b = rec.get("gitBranch")
+            if isinstance(b, str) and b not in TRUNK_BRANCHES:
+                branch = b
+            if rtype == "user" and not rec.get("isMeta"):
                 msg = rec.get("message") if isinstance(rec.get("message"), dict) else {}
-                content = msg.get("content")
-                if isinstance(content, str):
-                    record_user(content)
-                elif isinstance(content, list):
-                    text_parts = [
-                        str(b.get("text") or "")
-                        for b in content
-                        if isinstance(b, dict) and b.get("type") == "text"
-                    ]
-                    if text_parts:
-                        record_user(" ".join(text_parts))
+                c = msg.get("content")
+                raw_u = (
+                    c
+                    if isinstance(c, str)
+                    else " ".join(
+                        str(bl.get("text") or "")
+                        for bl in c
+                        if isinstance(bl, dict) and bl.get("type") == "text"
+                    )
+                    if isinstance(c, list)
+                    else ""
+                )
+                cu = _clean_text(raw_u)
+                if len(cu) >= 8 and not any(cu.lower().startswith(p) for p in NOISE_PREFIXES):
+                    tail_users.append(cu[:240])
             elif rtype == "assistant":
                 msg = rec.get("message") if isinstance(rec.get("message"), dict) else {}
                 content = msg.get("content")
@@ -398,129 +670,348 @@ def extract_live_focus(session_id: str, kind: str, status: str) -> str:
                     for block in content:
                         if not isinstance(block, dict):
                             continue
-                        btype = block.get("type")
-                        if btype == "tool_use":
-                            tname = str(block.get("name") or "")
-                            tinp = block.get("input") if isinstance(block.get("input"), dict) else {}
-                            if tname == "TodoWrite":
-                                for item in tinp.get("todos") or []:
-                                    if isinstance(item, dict) and item.get("status") == "in_progress":
-                                        live_step = _trim_focus(
-                                            str(item.get("activeForm") or item.get("content") or ""),
-                                            56,
-                                        )
-                            else:
-                                summary = _summarize_tool(tname, tinp)
-                                if summary:
-                                    live_tool = summary
-                        elif btype == "text":
-                            txt = str(block.get("text") or "").strip()
-                            if txt:
-                                last_reply = txt
+                        if block.get("type") == "tool_use":
+                            inspect_tool(block.get("name"), block.get("input"))
+                        elif block.get("type") == "text":
+                            add_reply(str(block.get("text") or ""))
         elif kind == "codex":
             payload = rec.get("payload") if isinstance(rec.get("payload"), dict) else {}
             ptype = payload.get("type")
             if rtype == "response_item" and ptype == "message":
                 role = payload.get("role")
-                content = payload.get("content")
-                if isinstance(content, list):
-                    txt = " ".join(
-                        str(b.get("text") or "")
-                        for b in content
-                        if isinstance(b, dict) and b.get("text")
-                    )
-                else:
-                    txt = str(content or "")
+                c = payload.get("content")
+                txt = (
+                    " ".join(str(b.get("text") or "") for b in c if isinstance(b, dict) and b.get("text"))
+                    if isinstance(c, list)
+                    else str(c or "")
+                )
                 if role == "user":
-                    record_user(txt)
-                elif role == "assistant" and txt.strip():
-                    last_reply = txt
+                    cu = _clean_text(txt)
+                    if len(cu) >= 8 and not any(cu.lower().startswith(p) for p in NOISE_PREFIXES):
+                        tail_users.append(cu[:240])
+                elif role == "assistant":
+                    add_reply(txt)
             elif rtype == "response_item" and ptype in ("function_call", "custom_tool_call"):
-                tname = str(payload.get("name") or "")
                 raw_args = payload.get("arguments") or payload.get("input") or {}
                 if isinstance(raw_args, str):
                     try:
-                        args = json.loads(raw_args)
-                        if not isinstance(args, dict):
-                            args = {"input": raw_args}
+                        raw_args = json.loads(raw_args)
                     except ValueError:
-                        args = {"input": raw_args}
-                elif isinstance(raw_args, dict):
-                    args = raw_args
-                else:
-                    args = {}
-                if tname == "update_plan":
-                    for item in args.get("plan") or []:
-                        if isinstance(item, dict) and item.get("status") == "in_progress":
-                            live_step = _trim_focus(str(item.get("step") or ""), 56)
-                else:
-                    summary = _summarize_tool(tname, args)
-                    if summary:
-                        live_tool = summary
+                        raw_args = {}
+                inspect_tool(payload.get("name"), raw_args)
         elif kind in ("agy", "antigravity", "antigravity-cli"):
-            if rtype == "USER_INPUT":
-                record_user(str(rec.get("content") or ""))
-            elif rtype == "PLANNER_RESPONSE":
+            if rtype == "PLANNER_RESPONSE":
                 for tc in rec.get("tool_calls") or []:
                     if not isinstance(tc, dict):
                         continue
-                    tname = str(tc.get("name") or "")
                     targs = tc.get("args") or tc.get("arguments") or {}
                     if isinstance(targs, str):
                         try:
                             targs = json.loads(targs)
                         except ValueError:
                             targs = {}
-                    if not isinstance(targs, dict):
-                        targs = {}
-                    if tname == "update_steps":
-                        for st_item in targs.get("steps") or []:
-                            if isinstance(st_item, dict) and st_item.get("status") == "in_progress":
-                                live_step = _trim_focus(str(st_item.get("title") or ""), 56)
-                    else:
-                        summary = _summarize_tool(tname, targs)
-                        if summary:
-                            live_tool = summary
-                txt = str(rec.get("content") or "").strip()
-                if txt:
-                    last_reply = txt
+                    inspect_tool(tc.get("name"), targs)
+                add_reply(str(rec.get("content") or ""))
 
-    req = _distill_request(last_user or prev_user)
-    focus = ""
-    if status == "blocked":
-        question = _distill_reply(last_reply, prefer_question=True)
-        if "?" in question:
-            focus = question
-        elif live_tool:
-            focus = _trim_focus(f"Approve: {live_tool}")
-        elif req:
-            focus = _trim_focus(f"Needs input · {req}")
-    elif status == "working":
-        if live_step:
-            if (
-                live_tool
-                and len(live_step) <= 36
-                and len(live_tool) <= 28
-                and not live_tool.endswith("…")
-                and live_tool.lower() not in live_step.lower()
-            ):
-                focus = _trim_focus(f"{live_step} · {live_tool}")
-            else:
-                focus = live_step
-        elif live_tool and req and len(live_tool) <= 28 and not live_tool.endswith("…"):
-            focus = _trim_focus(f"{live_tool} · {req}")
-        elif live_tool:
-            focus = live_tool
-        elif req:
-            focus = req
+    result = {
+        "plan": plan,
+        "plan_sig": plan_sig,
+        "replies": replies[-3:],
+        "touched": touched[-6:],
+        "subagents": subagents[-3:],
+        "branch": branch or _git_branch_for_cwd(cwd),
+        "size": size,
+        "tail_users": tail_users[-4:],
+    }
+    _tail_exec_cache[key] = (sig, result)
+    return result
+
+
+def _blocked_screen_snippet(pane_id: str) -> str:
+    if not pane_id:
+        return ""
+    try:
+        res = subprocess.run(
+            [nucleonic_bin(), "agent", "read", pane_id, "--source", "detection", "--lines", "14", "--format", "text"],
+            capture_output=True,
+            text=True,
+            timeout=3,
+            check=False,
+        )
+        if res.returncode != 0:
+            return ""
+        lines = [" ".join(ln.split()) for ln in res.stdout.splitlines() if ln.strip()]
+        return "\n".join(lines[-8:])[:360]
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def _parse_intel_json(raw: str) -> tuple[str, str | None] | None:
+    text = (raw or "").strip()
+    m = re.search(r"\{.*\}", text, flags=re.S)
+    if not m:
+        return None
+    try:
+        obj = json.loads(m.group(0))
+    except ValueError:
+        return None
+    if not isinstance(obj, dict):
+        return None
+    raw_h = obj.get("header")
+    raw_f = obj.get("focus")
+    header = _tidy_header(str(raw_h or "")) if isinstance(raw_h, str) else ""
+    if raw_f is None:
+        focus = None
     else:
-        # Done / idle: show the distilled last request (or outcome when reply is clearer).
-        reply_line = _distill_reply(last_reply, prefer_question=False)
-        focus = req or reply_line
+        f_str = re.sub(r"^(?:focus|status)\s*:\s*", "", str(raw_f).strip(), flags=re.IGNORECASE)
+        if not f_str or f_str.strip(" .\"'`").upper() in ("NONE", "NULL", "N/A", "NOTHING"):
+            focus = None
+        else:
+            focus = _trim_focus(f_str, MAX_FOCUS_LEN)
+    return header, focus
 
-    focus = _trim_focus(focus, MAX_FOCUS_LEN)
-    _focus_cache[key] = (sig, focus)
-    return focus
+
+def _run_intel_llm(dossier_text: str) -> tuple[str, str | None] | None:
+    """Opt-in joint Header+Focus synthesis with automatic Sonnet -> Haiku -> Codex ephemeral fallback."""
+    if os.environ.get("NUCLEONIC_NAME_LLM", "0") != "1":
+        return None
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if not k.startswith("HERDR_") and k not in ("ANTHROPIC_MODEL", "CLAUDECODE")
+    }
+    env["HERDR_NAME_INTERNAL"] = "1"
+    FOCUS_CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    cwd_neutral = str(FOCUS_CACHE_PATH.parent)
+
+    claude_bin = shutil.which("claude")
+    codex_bin = shutil.which("codex")
+    attempts: list[tuple[list[str], str, int]] = []
+    if claude_bin:
+        primary = os.environ.get("NUCLEONIC_INTEL_MODEL", "sonnet")
+        for model_name in (primary, "haiku"):
+            if model_name == "haiku" and primary == "haiku" and attempts:
+                continue
+            attempts.append((
+                [
+                    claude_bin,
+                    "-p",
+                    "--model",
+                    model_name,
+                    "--tools",
+                    "",
+                    "--strict-mcp-config",
+                    "--disable-slash-commands",
+                    "--no-session-persistence",
+                    "--setting-sources",
+                    "",
+                    "--system-prompt",
+                    INTEL_SYSTEM_PROMPT,
+                    "--output-format",
+                    "text",
+                ],
+                dossier_text,
+                28 if model_name == "sonnet" else 20,
+            ))
+        # Baseline fallback if an older Claude CLI does not support --setting-sources / --strict-mcp-config.
+        attempts.append((
+            [
+                claude_bin,
+                "-p",
+                "--model",
+                "haiku",
+                "--tools",
+                "",
+                "--no-session-persistence",
+                "--output-format",
+                "text",
+            ],
+            f"{INTEL_SYSTEM_PROMPT}\n\n{dossier_text}",
+            20,
+        ))
+    if codex_bin:
+        attempts.append((
+            [
+                codex_bin,
+                "exec",
+                "--ephemeral",
+                "--skip-git-repo-check",
+                "-s",
+                "read-only",
+                "-c",
+                "model_reasoning_effort=low",
+                "-",
+            ],
+            f"{INTEL_SYSTEM_PROMPT}\n\n{dossier_text}",
+            30,
+        ))
+
+    for cmd, stdin_text, timeout_s in attempts:
+        try:
+            res = subprocess.run(
+                cmd,
+                input=stdin_text,
+                capture_output=True,
+                text=True,
+                timeout=timeout_s,
+                env=env,
+                cwd=cwd_neutral,
+                check=False,
+            )
+            if res.returncode == 0 and res.stdout.strip():
+                parsed = _parse_intel_json(res.stdout)
+                if parsed is not None:
+                    return parsed
+        except (OSError, subprocess.SubprocessError):
+            continue
+    return None
+
+
+def resolve_session_intel(
+    session_id: str,
+    kind: str,
+    pane_id: str,
+    status: str,
+    cwd: str,
+    current_title: str,
+    locked_title: str,
+    siblings: list[str],
+    names_cache: dict[str, dict[str, Any]],
+) -> tuple[str, str]:
+    """Return `(header, focus)` for a live session using the Session Dossier."""
+    _load_focus_store()
+    prompts = _session_user_prompts(session_id, kind)
+    exec_info = _extract_tail_execution(session_id, kind, cwd=cwd)
+    if not prompts and exec_info["tail_users"]:
+        prompts = exec_info["tail_users"]
+    substantive = [p for p in prompts if len(p) >= 16 and not SHORT_ACK_RE.match(p)] or prompts
+    opening = substantive[0][:180] if len(substantive) > 4 else ""
+    recent = [p[:220] for p in substantive[-4:]]
+    prompt_key = recent[-1][:140] if recent else ""
+    plan_sig = str(exec_info["plan_sig"] or "")
+    reply_key = exec_info["replies"][-1][:120] if exec_info["replies"] else ""
+    size = int(exec_info["size"] or 0)
+    phase = "blocked" if status == "blocked" else ("working" if status == "working" else "settled")
+
+    entry = _focus_store.get(session_id) or {}
+    prev_focus = str(entry.get("focus") or "")
+
+    if os.environ.get("NUCLEONIC_NAME_LLM", "0") == "1" and (recent or exec_info["replies"] or exec_info["plan"]):
+        now_w = time.time()
+        now_m = time.monotonic()
+        elapsed = now_w - float(entry.get("synth_wall") or 0.0)
+        header_missing = not (locked_title or current_title)
+        first_time = header_missing or (not entry)
+        prompt_changed = (
+            (bool(prompt_key) and prompt_key != entry.get("prompt_key"))
+            or (len(prompts) > int(entry.get("prompt_count") or 0))
+        )
+        plan_changed = bool(plan_sig) and plan_sig != entry.get("plan_sig")
+        settled_shift = phase in ("settled", "blocked") and (
+            phase != entry.get("phase") or (reply_key and reply_key != entry.get("reply_key"))
+        )
+        long_work_shift = (
+            phase == "working"
+            and elapsed >= INTEL_WORKING_REFRESH_S
+            and size - int(entry.get("size") or 0) >= INTEL_WORKING_MIN_BYTES
+        )
+
+        need_llm = False
+        if first_time:
+            need_llm = True
+        elif prompt_changed:
+            pkey = (session_id, prompt_key or str(len(prompts)))
+            first_seen = _prompt_seen.setdefault(pkey, now_m)
+            if now_m - first_seen >= INTEL_PROMPT_DEBOUNCE_S:
+                need_llm = True
+        elif plan_changed and elapsed >= INTEL_PLAN_COOLDOWN_S:
+            need_llm = True
+        elif settled_shift and elapsed >= INTEL_SETTLED_COOLDOWN_S:
+            need_llm = True
+        elif long_work_shift:
+            need_llm = True
+
+        if need_llm:
+            folder = Path(cwd).name if cwd and cwd != str(Path.home()) else ""
+            lines = [f"State: {status}"]
+            if folder:
+                lines.append(f"Project folder: {folder}")
+            if exec_info["branch"]:
+                lines.append(f"Git branch: {exec_info['branch']}")
+            if locked_title:
+                lines.append(f"Header locked by user (MUST return verbatim): {locked_title}")
+            else:
+                lines.append(f"Current header: {current_title or '(none)'}")
+            lines.append(f"Previous focus: {prev_focus or '(none)'}")
+            lines.append("Other open headers (do NOT share first word): " + ("; ".join(siblings) or "(none)"))
+            if opening:
+                lines.append(f"Earlier opening request (background only): {opening}")
+            if recent:
+                lines.append("Recent user requests:")
+                lines.extend(f"- {p}" for p in recent)
+            if exec_info["plan"]:
+                lines.append("Agent plan checklist:")
+                lines.extend(f"  {s}" for s in exec_info["plan"])
+            if exec_info["replies"]:
+                lines.append("Recent assistant progress/replies:")
+                lines.extend(f"- {r}" for r in exec_info["replies"])
+            if exec_info["touched"]:
+                lines.append("Touched files: " + ", ".join(exec_info["touched"]))
+            if exec_info["subagents"]:
+                lines.append("Subagents: " + ", ".join(exec_info["subagents"]))
+            if status == "blocked":
+                scr = _blocked_screen_snippet(pane_id)
+                if scr:
+                    lines.append("Live blocked terminal prompt:\n" + scr)
+
+            res = _run_intel_llm("\n".join(lines))
+            if res is not None:
+                header, focus = res
+                if locked_title:
+                    header = locked_title
+                elif header and siblings and any(_prefixes_collide(header, s) for s in siblings):
+                    retry = _run_intel_llm(
+                        "\n".join(lines)
+                        + f'\n\nYour header "{header}" collides on its first word with another open header. '
+                        "Pick a completely different first word and return STRICT JSON only."
+                    )
+                    if retry and retry[0] and not any(_prefixes_collide(retry[0], s) for s in siblings):
+                        header, focus = retry
+                if header and not locked_title:
+                    names_cache[session_id] = {
+                        "title": header,
+                        "source": "auto",
+                        "prompt_count": len(prompts),
+                        "updated_at": int(now_w),
+                    }
+                    save_name_cache(names_cache)
+                _focus_store[session_id] = {
+                    "focus": focus or "",
+                    "none": focus is None,
+                    "prompt_key": prompt_key,
+                    "prompt_count": len(prompts),
+                    "plan_sig": plan_sig,
+                    "phase": phase,
+                    "reply_key": reply_key,
+                    "size": size,
+                    "synth_wall": now_w,
+                }
+                _save_focus_store()
+                return (locked_title or header or current_title), (focus or "")
+        if entry.get("none"):
+            return (locked_title or current_title), ""
+        if prev_focus:
+            return (locked_title or current_title), prev_focus
+
+    # Local zero-LLM fallback: calm active checklist milestone or distilled request (never raw commands).
+    for step in exec_info["plan"]:
+        if step.startswith("→ "):
+            return (locked_title or current_title), _trim_focus(step[2:], MAX_FOCUS_LEN)
+    if status == "blocked":
+        return (locked_title or current_title), "Needs your input"
+    if recent:
+        return (locked_title or current_title), _distill_request(recent[-1])
+    return (locked_title or current_title), ""
 
 
 def fetch_snapshot() -> dict[str, Any] | None:
@@ -560,14 +1051,6 @@ def report_pane_metadata(pane_id: str, tokens: dict[str, str], source: str = SOU
         pass
 
 
-def load_name_cache() -> dict[str, dict[str, Any]]:
-    try:
-        data = json.loads(CACHE_PATH.read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
-    except (OSError, ValueError):
-        return {}
-
-
 def extract_panes(snapshot: dict[str, Any]) -> list[dict[str, Any]]:
     result = snapshot.get("result") if isinstance(snapshot, dict) else None
     inner = result.get("snapshot") if isinstance(result, dict) else None
@@ -591,8 +1074,27 @@ def sync_once(
     namer = name_bin()
     now = time.monotonic()
     live_panes: set[str] = set()
+    panes = extract_panes(snapshot)
 
-    for pane in extract_panes(snapshot):
+    # Pre-collect current open sibling titles so joint synthesis avoids leading-word collisions.
+    open_titles: dict[str, str] = {}
+    for pane in panes:
+        if not pane.get("agent"):
+            continue
+        agent_session = pane.get("agent_session")
+        sid = str(agent_session.get("value") or "").strip() if isinstance(agent_session, dict) else ""
+        if not sid:
+            continue
+        toks = pane.get("tokens") if isinstance(pane.get("tokens"), dict) else {}
+        t = (
+            str(toks.get("triage_name") or "").strip()
+            or str((names.get(sid) or {}).get("title") or "").strip()
+            or str(toks.get("session_title") or "").strip()
+        )
+        if t:
+            open_titles[sid] = t
+
+    for pane in panes:
         pane_id = str(pane.get("pane_id") or "")
         if not pane_id:
             continue
@@ -603,6 +1105,7 @@ def sync_once(
 
         tokens = pane.get("tokens") if isinstance(pane.get("tokens"), dict) else {}
         status = str(pane.get("agent_status") or "").strip().lower()
+        cwd = str(pane.get("foreground_cwd") or pane.get("cwd") or "")
         agent_session = pane.get("agent_session")
         session_id = (
             str(agent_session.get("value") or "").strip()
@@ -611,18 +1114,22 @@ def sync_once(
         )
 
         # Mirror manual Rename / Re-title signals from the sidebar without repeating every poll.
-        if namer and session_id:
+        if session_id:
             retitle_nonce = str(tokens.get("triage_retitle") or "").strip()
             if retitle_nonce and seen_retitle.get(pane_id) != retitle_nonce:
                 seen_retitle[pane_id] = retitle_nonce
-                subprocess.run([namer, "clear", session_id], capture_output=True, check=False)
+                _focus_store.pop(session_id, None)
+                names.pop(session_id, None)
+                save_name_cache(names)
+                if namer:
+                    subprocess.run([namer, "clear", session_id], capture_output=True, check=False)
                 seen_triage_name[session_id] = None
                 report_pane_metadata(
                     pane_id,
                     {"triage_retitle": "", "triage_name": ""},
                     source="triage",
                 )
-            else:
+            elif namer:
                 t_name = str(tokens.get("triage_name") or "").strip() or None
                 if seen_triage_name.get(session_id) != t_name:
                     if t_name:
@@ -645,20 +1152,39 @@ def sync_once(
         if short_model:
             desired["model"] = short_model
 
-        title = ""
-        if session_id and session_id in names:
-            title = str(names[session_id].get("title") or "").strip()
+        cached_entry = names.get(session_id) if session_id else None
+        locked_title = str(tokens.get("triage_name") or "").strip()
+        if not locked_title and isinstance(cached_entry, dict) and cached_entry.get("source") == "user":
+            locked_title = str(cached_entry.get("title") or "").strip()
+        title = locked_title or (
+            str(cached_entry.get("title") or "").strip() if isinstance(cached_entry, dict) else ""
+        )
+
+        focus = ""
+        if session_id:
+            sibs = sorted({t for sid, t in open_titles.items() if sid != session_id and t})
+            title, focus = resolve_session_intel(
+                session_id,
+                kind,
+                pane_id,
+                status,
+                cwd,
+                current_title=title,
+                locked_title=locked_title,
+                siblings=sibs,
+                names_cache=names,
+            )
+            if title:
+                open_titles[session_id] = title
+
         if title:
             sticky_titles[pane_id] = (kind, title)
         elif pane_id in sticky_titles and sticky_titles[pane_id][0] == kind:
             title = sticky_titles[pane_id][1]
         if title:
             desired["session_title"] = title
-
-        if session_id:
-            focus = extract_live_focus(session_id, kind, status)
-            if focus:
-                desired["session_focus"] = focus
+        if focus:
+            desired["session_focus"] = focus
 
         prev = last_sent.get(pane_id)
         if not prev or prev[0] != desired or now - prev[1] >= REFRESH_S:
@@ -682,7 +1208,12 @@ def main(argv: list[str]) -> int:
 
     while True:
         now = time.monotonic()
-        if namer and (once or now - last_refresh >= NAME_REFRESH_SECONDS):
+        # In zero-LLM mode, keep heuristic session titles refreshed via nucleonic-name.
+        if (
+            namer
+            and os.environ.get("NUCLEONIC_NAME_LLM", "0") != "1"
+            and (once or now - last_refresh >= NAME_REFRESH_SECONDS)
+        ):
             try:
                 subprocess.run(
                     [namer, "refresh", "--limit", "16"],

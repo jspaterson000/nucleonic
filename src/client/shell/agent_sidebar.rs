@@ -35,20 +35,37 @@ pub(super) struct AgentRow {
     /// Optional user-written note shown under the session header (overrides `auto_focus`).
     pub(super) note: Option<String>,
     /// Live 1-line auto-generated status/focus from `session_focus` metadata token,
-    /// shown when no manual `note` is set.
+    /// shown selectively when no manual `note` is set and the user needs a catch-up.
     pub(super) auto_focus: Option<String>,
+    /// True when the user viewed this session within `AUTO_FOCUS_AWAY_WINDOW`.
+    pub(super) recently_visited: bool,
     pub(super) rows: Vec<Vec<crate::ui::ResolvedToken>>,
 }
 
 impl AgentRow {
     /// Text shown on the single-line subtitle under the session header, plus whether
     /// it is a pinned user note (`true`) or live auto-status (`false`).
+    ///
+    /// Manual notes always display. Live auto-focus displays selectively so the
+    /// sidebar stays calm: hidden on the focused session, idle/seen sessions,
+    /// working sessions you just visited, or phrases that repeat the header.
     pub(super) fn subtitle(&self) -> Option<(&str, bool)> {
         if let Some(note) = self.note.as_deref() {
-            Some((note, true))
-        } else {
-            self.auto_focus.as_deref().map(|focus| (focus, false))
+            return Some((note, true));
         }
+        let focus = self.auto_focus.as_deref()?;
+        if self.focused || is_redundant_focus(&self.compact_title, focus) {
+            return None;
+        }
+        let show = match self.status {
+            crate::api::schema::AgentStatus::Blocked => true,
+            crate::api::schema::AgentStatus::Done => !self.seen,
+            crate::api::schema::AgentStatus::Working => !self.recently_visited,
+            crate::api::schema::AgentStatus::Idle | crate::api::schema::AgentStatus::Unknown => {
+                false
+            }
+        };
+        show.then_some((focus, false))
     }
 
     pub(super) fn display_height(&self) -> u16 {
@@ -56,6 +73,69 @@ impl AgentRow {
         let subtitle = usize::from(self.subtitle().is_some());
         base.saturating_add(subtitle).min(u16::MAX as usize) as u16
     }
+}
+
+/// Returns true when an auto-generated focus phrase mostly repeats words already
+/// present in the session header (or carries only generic status filler).
+pub(super) fn is_redundant_focus(title: &str, focus: &str) -> bool {
+    const STOP: &[&str] = &[
+        "the",
+        "and",
+        "for",
+        "with",
+        "from",
+        "into",
+        "that",
+        "this",
+        "are",
+        "was",
+        "has",
+        "have",
+        "been",
+        "now",
+        "all",
+        "still",
+        "just",
+        "bug",
+        "fix",
+        "fixing",
+        "live",
+        "done",
+        "complete",
+        "completed",
+        "check",
+        "checking",
+    ];
+    let norm_words = |text: &str| -> Vec<String> {
+        text.split(|ch: char| !ch.is_ascii_alphanumeric())
+            .filter_map(|raw| {
+                let word = raw.to_ascii_lowercase();
+                (word.len() >= 3 && !STOP.contains(&word.as_str())).then_some(word)
+            })
+            .collect()
+    };
+    let focus_words = norm_words(focus);
+    if focus_words.is_empty() {
+        return true;
+    }
+    let title_words = norm_words(title);
+    if title_words.is_empty() {
+        return false;
+    }
+    let overlap = focus_words
+        .iter()
+        .filter(|fw| {
+            title_words.iter().any(|tw| {
+                tw == *fw
+                    || (tw.len() >= 4
+                        && fw.len() >= 4
+                        && (tw.starts_with(fw.as_str())
+                            || fw.starts_with(tw.as_str())
+                            || tw[..4] == fw[..4]))
+            })
+        })
+        .count();
+    overlap * 4 >= focus_words.len() * 3
 }
 
 #[derive(Clone, Debug)]
@@ -159,16 +239,17 @@ pub(super) fn render_agent_panel(
             } else if let Some(note_rect) =
                 render_agent_row(buffer, rect, row, slot, hovered, note_hovered, config)
             {
-                hits.agent_note_rows
-                    .push((note_rect, ClientEndpointId::Local, row.pane_id.clone()));
+                hits.agent_note_rows.push((
+                    note_rect,
+                    ClientEndpointId::Local,
+                    row.pane_id.clone(),
+                ));
             }
         },
     );
 }
 
-pub(super) fn attention_summary<'a>(
-    rows: impl Iterator<Item = &'a AgentRow>,
-) -> (usize, usize) {
+pub(super) fn attention_summary<'a>(rows: impl Iterator<Item = &'a AgentRow>) -> (usize, usize) {
     use crate::api::schema::AgentStatus;
     let mut blocked = 0usize;
     let mut done = 0usize;
@@ -755,6 +836,8 @@ pub(super) fn agent_row(
         .filter(|v| !v.is_empty())
         .map(str::to_owned);
 
+    let recently_visited = triage.visited_recently(endpoint_id, agent);
+
     Some(AgentRow {
         pane_id: agent.pane_id.clone(),
         triage_key: TriageState::key_for(endpoint_id, agent),
@@ -771,6 +854,7 @@ pub(super) fn agent_row(
         icon_label,
         note: entry.note,
         auto_focus,
+        recently_visited,
         rows,
     })
 }
@@ -805,6 +889,7 @@ pub(super) fn session_row(
     }
     let group = |row: &AgentRow| TriageState::status_group(row.status, row.seen, row.background);
     lead.focused |= others.iter().any(|row| row.focused);
+    lead.recently_visited |= others.iter().any(|row| row.recently_visited);
     if let Some(best) = others
         .iter()
         .filter(|row| group(row) < group(&lead))
@@ -1069,15 +1154,17 @@ fn render_compact_later_row(
         Style::default().fg(palette.subtext0).bg(bg)
     };
     let (marker_text, dot_style) = match (row.manual_status, slot) {
-        (Some(ManualStatus::Review), _) => (
-            "· ".to_owned(),
-            Style::default().fg(palette.text).bg(bg),
-        ),
+        (Some(ManualStatus::Review), _) => {
+            ("· ".to_owned(), Style::default().fg(palette.text).bg(bg))
+        }
         (_, Some(n)) if config.agent_first_sidebar => (
             format!("{n} "),
             Style::default().fg(Color::Rgb(74, 74, 78)).bg(bg),
         ),
-        _ => ("· ".to_owned(), Style::default().fg(palette.surface1).bg(bg)),
+        _ => (
+            "· ".to_owned(),
+            Style::default().fg(palette.surface1).bg(bg),
+        ),
     };
     let spans = vec![
         rail,
@@ -1233,7 +1320,14 @@ pub(super) fn render_agent_row(
                         Some(bg) => hint_style.bg(bg),
                         None => hint_style,
                     };
-                    put_text(buffer, rect.x + 2, rect.y + 1, 1, &n.to_string(), hint_style);
+                    put_text(
+                        buffer,
+                        rect.x + 2,
+                        rect.y + 1,
+                        1,
+                        &n.to_string(),
+                        hint_style,
+                    );
                 }
             }
         }
@@ -1286,16 +1380,16 @@ pub(super) fn render_agent_row(
     };
     let rail_span = if config.agent_first_sidebar {
         if row.status == AgentStatus::Blocked {
-            Span::styled("▎ ", status_style)
+            Span::styled("▎   ", status_style)
         } else if row.focused {
-            Span::styled("▎ ", Style::default().fg(palette.accent))
+            Span::styled("▎   ", Style::default().fg(palette.accent))
         } else {
-            Span::raw("  ")
+            Span::raw("    ")
         }
     } else {
-        Span::raw("  ")
+        Span::raw("    ")
     };
-    let (marker, marker_style, text_style) = if is_manual_note {
+    let spans = if is_manual_note {
         let m_style = if note_hovered {
             Style::default().fg(palette.text)
         } else {
@@ -1310,27 +1404,25 @@ pub(super) fn render_agent_row(
                 .fg(palette.subtext0)
                 .add_modifier(Modifier::ITALIC)
         };
-        ("↳ ", m_style, t_style)
+        let text_budget = (rect.width as usize).saturating_sub(8);
+        let preview = truncate_chars(subtitle, text_budget);
+        vec![
+            rail_span,
+            Span::styled("↳ ", m_style),
+            Span::styled(preview, t_style),
+        ]
     } else {
-        let m_style = if note_hovered {
-            Style::default().fg(palette.text)
-        } else {
-            Style::default().fg(palette.overlay0)
-        };
         let t_style = if note_hovered {
-            Style::default().fg(palette.text)
+            Style::default().fg(palette.subtext0)
         } else {
-            Style::default().fg(palette.overlay0)
+            Style::default()
+                .fg(palette.overlay0)
+                .add_modifier(Modifier::DIM)
         };
-        ("› ", m_style, t_style)
+        let text_budget = (rect.width as usize).saturating_sub(6);
+        let preview = truncate_chars(subtitle, text_budget);
+        vec![rail_span, Span::styled(preview, t_style)]
     };
-    let text_budget = (rect.width as usize).saturating_sub(6);
-    let preview = truncate_chars(subtitle, text_budget);
-    let spans = vec![
-        rail_span,
-        Span::styled(marker, marker_style),
-        Span::styled(preview, text_style),
-    ];
     Paragraph::new(Line::from(spans))
         .style(note_row_style)
         .render(note_rect, buffer);
@@ -1618,6 +1710,7 @@ mod status_tests {
                 icon_label: None,
                 note: None,
                 auto_focus: None,
+                recently_visited: false,
                 rows: vec![
                     vec![crate::ui::ResolvedToken {
                         kind: crate::ui::ResolvedTokenKind::Custom("Build pipeline".into()),
@@ -1671,6 +1764,7 @@ mod status_tests {
             icon_label: Some("◆ opus²".into()),
             note: None,
             auto_focus: None,
+            recently_visited: false,
             rows: vec![
                 vec![crate::ui::ResolvedToken {
                     kind: crate::ui::ResolvedTokenKind::Custom("Refactor auth".into()),
@@ -1686,7 +1780,10 @@ mod status_tests {
         let mut buffer = Buffer::empty(area);
         render_agent_row(&mut buffer, area, &row, Some(3), false, false, &config);
         let line0: String = (0..40).map(|x| buffer[(x, 0)].symbol()).collect();
-        assert!(line0.contains("\u{e712} 4m"), "expected remote glyph + age in {line0:?}");
+        assert!(
+            line0.contains("\u{e712} 4m"),
+            "expected remote glyph + age in {line0:?}"
+        );
         assert_eq!(buffer[(2, 1)].symbol(), "3");
         // Find the superscript account tag cell and verify its amber colour.
         let tag_x = (0..40)
@@ -1716,6 +1813,7 @@ mod status_tests {
             icon_label: None,
             note: Some(long_note.into()),
             auto_focus: Some("Running DB migration check".into()),
+            recently_visited: false,
             rows: vec![
                 vec![crate::ui::ResolvedToken {
                     kind: crate::ui::ResolvedTokenKind::Custom("DB migration".into()),
@@ -1734,18 +1832,150 @@ mod status_tests {
             .expect("note line rect");
         assert_eq!(note_rect, Rect::new(0, 2, 34, 1));
         assert_eq!(buffer[(0, 2)].symbol(), "▎");
-        assert_eq!(buffer[(2, 2)].symbol(), "↳");
+        assert_eq!(buffer[(4, 2)].symbol(), "↳");
         let line2: String = (0..34).map(|x| buffer[(x, 2)].symbol()).collect();
         assert!(line2.contains("Reviewed"), "note text missing: {line2:?}");
         assert!(line2.contains('…'), "long note should truncate: {line2:?}");
-        assert!(buffer[(4, 2)].modifier.contains(Modifier::ITALIC));
-        assert_eq!(buffer[(4, 2)].fg, config.palette.subtext0);
+        assert!(buffer[(6, 2)].modifier.contains(Modifier::ITALIC));
+        assert_eq!(buffer[(6, 2)].fg, config.palette.subtext0);
 
         // Hovering the note line brightens the glyph and note text.
         let mut hover_buf = Buffer::empty(area);
         render_agent_row(&mut hover_buf, area, &row, Some(1), true, true, &config);
-        assert_eq!(hover_buf[(2, 2)].fg, config.palette.text);
         assert_eq!(hover_buf[(4, 2)].fg, config.palette.text);
+        assert_eq!(hover_buf[(6, 2)].fg, config.palette.text);
+    }
+
+    #[test]
+    fn auto_focus_suppresses_noise_by_focus_recency_status_and_redundancy() {
+        let make = |status: AgentStatus,
+                    focused: bool,
+                    seen: bool,
+                    recently_visited: bool,
+                    focus: &str| {
+            AgentRow {
+                pane_id: "p1".into(),
+                triage_key: "k1".into(),
+                background: false,
+                seen,
+                status,
+                focused,
+                lane: AgentLane::Now,
+                manual_status: None,
+                age: None,
+                remote_glyph: None,
+                compact_title: "Form editing".into(),
+                agent_icons: Vec::new(),
+                icon_label: None,
+                note: None,
+                auto_focus: Some(focus.into()),
+                recently_visited,
+                rows: vec![vec![], vec![]],
+            }
+        };
+
+        // Focused session hides auto-focus (you're looking at it).
+        assert_eq!(
+            make(
+                AgentStatus::Working,
+                true,
+                false,
+                false,
+                "Doing a prod release"
+            )
+            .subtitle(),
+            None
+        );
+        // Idle / seen sessions stay clean 2-line rows.
+        assert_eq!(
+            make(
+                AgentStatus::Idle,
+                false,
+                true,
+                false,
+                "Doing a prod release"
+            )
+            .subtitle(),
+            None
+        );
+        assert_eq!(
+            make(
+                AgentStatus::Done,
+                false,
+                true,
+                false,
+                "Doing a prod release"
+            )
+            .subtitle(),
+            None
+        );
+        // Recently visited working session stays clean 2 lines until away window expires.
+        assert_eq!(
+            make(
+                AgentStatus::Working,
+                false,
+                false,
+                true,
+                "Doing a prod release"
+            )
+            .subtitle(),
+            None
+        );
+        assert_eq!(
+            make(
+                AgentStatus::Working,
+                false,
+                false,
+                false,
+                "Doing a prod release"
+            )
+            .subtitle(),
+            Some(("Doing a prod release", false))
+        );
+        // Blocked and unseen Done surface immediately even if recently visited.
+        assert_eq!(
+            make(
+                AgentStatus::Blocked,
+                false,
+                false,
+                true,
+                "Needs deploy approval"
+            )
+            .subtitle(),
+            Some(("Needs deploy approval", false))
+        );
+        assert_eq!(
+            make(
+                AgentStatus::Done,
+                false,
+                false,
+                true,
+                "Prod release ready to review"
+            )
+            .subtitle(),
+            Some(("Prod release ready to review", false))
+        );
+        // Redundant focus that mostly repeats the header is suppressed.
+        assert!(is_redundant_focus(
+            "Fix workspace tab prefix",
+            "Fixing workspace tab prefix bug"
+        ));
+        assert!(is_redundant_focus(
+            "Completed-form editing release",
+            "Completed-form editing release live"
+        ));
+        assert!(!is_redundant_focus("Form editing", "Doing a prod release"));
+        assert_eq!(
+            make(
+                AgentStatus::Working,
+                false,
+                false,
+                false,
+                "Form editing bug fix"
+            )
+            .subtitle(),
+            None
+        );
     }
 
     #[test]
