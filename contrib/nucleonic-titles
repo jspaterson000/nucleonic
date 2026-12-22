@@ -41,7 +41,7 @@ TTL_MS = 30_000
 REFRESH_S = 10.0
 TAIL_BYTES = 256 * 1024
 MAX_HEADER_CHARS = 30
-MAX_FOCUS_LEN = 46
+MAX_FOCUS_LEN = 56
 INTEL_WORKING_REFRESH_S = 90.0
 INTEL_WORKING_MIN_BYTES = 16 * 1024
 INTEL_SETTLED_COOLDOWN_S = 20.0
@@ -50,7 +50,7 @@ INTEL_PROMPT_DEBOUNCE_S = 6.0
 TRUNK_BRANCHES = {"main", "master", "HEAD", ""}
 
 INTEL_SYSTEM_PROMPT = (
-    "You maintain the sidebar Header and optional live Focus subtitle for a coding agent session.\n"
+    "You maintain the sidebar Header and live Focus subtitle for a coding agent session.\n"
     'Return STRICT JSON ONLY (no markdown, no explanation): {"header": "...", "focus": "..." or null}\n\n'
     "HEADER rules (highest-level umbrella):\n"
     "- 2 to 3 words preferred (max 4 words, 30 chars). Plain sentence case (keep acronyms like AWS, iOS, PR, QA, API, SSO).\n"
@@ -63,22 +63,22 @@ INTEL_SYSTEM_PROMPT = (
     "but DO update the header promptly when the session moved on to a new overarching task, feature, or release.\n"
     "- NEVER start with the same first word (or 4-char stem) as any title in 'Other open headers'.\n"
     "- If 'Header locked by user' is set, return that exact header verbatim.\n\n"
-    "FOCUS rules (optional current macro phase BEYOND the header):\n"
-    "- 3 to 5 words (hard max 42 chars), ONE cohesive idea — NEVER join two clauses with a semicolon or 'and'.\n"
-    "- Plain English, sentence case, no first person ('I ...'), no quotes, no trailing period.\n"
-    "- NEVER repeat or rephrase the subject already named in your Header! Add ONLY the current macro phase, milestone, outcome, or decision needed.\n"
+    "FOCUS rules (high-level status or what's-done / what's-next BEYOND the header):\n"
+    "- 3 to 7 words (hard max 52 chars). Plain English, sentence case, no first person ('I ...'), no quotes, no trailing period.\n"
+    "- NEVER repeat or rephrase the subject already named in your Header! Add ONLY the macro phase, last big thing completed, or what's next.\n"
     "  Good pairs:\n"
-    "  * Header 'Cloud migration' -> Focus 'Pushing prod API image'\n"
-    "  * Header 'Form editing' -> Focus 'Doing a prod release'\n"
-    "  * Header 'Workspace tabs' -> Focus 'Testing layout fix locally'\n"
-    "  * Header 'Billing exports' -> Focus 'Needs deploy approval' (when blocked)\n"
-    "  * Header 'Customer data' -> Focus 'Live audit complete' (when settled)\n"
+    "  * Header 'Cloud migration' -> Focus 'Rolling out Stage 1 cutover' (working)\n"
+    "  * Header 'Cloud migration' -> Focus 'Prep done, ready for cutover' (idle/done)\n"
+    "  * Header 'Form editing' -> Focus 'Shipped to prod, checks passed' (idle/done)\n"
+    "  * Header 'Workspace tabs' -> Focus 'Testing layout fix locally' (working)\n"
+    "  * Header 'Billing exports' -> Focus 'Needs deploy approval' (blocked)\n"
+    "  * Header 'Customer data' -> Focus 'Live orgs audited clean' (idle/done)\n"
     "- Zoom WAY OUT from micro-steps, housekeeping, or raw shell commands.\n"
     "- Match State:\n"
     "  * working: active present participle of what it is ACTUALLY doing right now (check plan checklist & latest assistant progress).\n"
     "  * blocked: the specific high-level decision or approval needed (read the blocked screen snippet!).\n"
-    "  * idle/done: concise resting outcome or review state.\n"
-    '- Return "focus": null if the Header already says everything with no distinct current phase to add.\n'
+    "  * idle/done: ALWAYS provide a concise summary of the last big thing completed and/or what's next (do NOT return null when resting).\n"
+    '- Return "focus": null ONLY if a brand-new working session has no extra phase beyond the Header yet.\n'
     "- Keep previous header/focus if still accurate so the sidebar stays calm."
 )
 

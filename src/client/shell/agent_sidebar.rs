@@ -46,9 +46,10 @@ impl AgentRow {
     /// Text shown on the single-line subtitle under the session header, plus whether
     /// it is a pinned user note (`true`) or live auto-status (`false`).
     ///
-    /// Manual notes always display. Live auto-focus displays selectively so the
-    /// sidebar stays calm: hidden on the focused session, idle/seen sessions,
-    /// working sessions you just visited, or phrases that repeat the header.
+    /// Manual notes always display. Live auto-focus stays hidden on the focused
+    /// session, recently visited working sessions (< 3m), or phrases that repeat
+    /// the header; resting (`Idle`/`Done`/seen) and `Blocked` sessions keep their
+    /// summary visible so you always see what was last finished or what's next.
     pub(super) fn subtitle(&self) -> Option<(&str, bool)> {
         if let Some(note) = self.note.as_deref() {
             return Some((note, true));
@@ -58,12 +59,11 @@ impl AgentRow {
             return None;
         }
         let show = match self.status {
-            crate::api::schema::AgentStatus::Blocked => true,
-            crate::api::schema::AgentStatus::Done => !self.seen,
+            crate::api::schema::AgentStatus::Blocked
+            | crate::api::schema::AgentStatus::Done
+            | crate::api::schema::AgentStatus::Idle => true,
             crate::api::schema::AgentStatus::Working => !self.recently_visited,
-            crate::api::schema::AgentStatus::Idle | crate::api::schema::AgentStatus::Unknown => {
-                false
-            }
+            crate::api::schema::AgentStatus::Unknown => false,
         };
         show.then_some((focus, false))
     }
@@ -1886,17 +1886,17 @@ mod status_tests {
             .subtitle(),
             None
         );
-        // Idle / seen sessions stay clean 2-line rows.
+        // Unfocused Idle / Seen sessions keep their what's-done / what's-next summary visible.
         assert_eq!(
             make(
                 AgentStatus::Idle,
                 false,
                 true,
                 false,
-                "Doing a prod release"
+                "Live audit done, ready to close"
             )
             .subtitle(),
-            None
+            Some(("Live audit done, ready to close", false))
         );
         assert_eq!(
             make(
@@ -1904,7 +1904,19 @@ mod status_tests {
                 false,
                 true,
                 false,
-                "Doing a prod release"
+                "Shipped to prod, monitoring"
+            )
+            .subtitle(),
+            Some(("Shipped to prod, monitoring", false))
+        );
+        // Focused Idle still hides auto-focus while you are viewing it.
+        assert_eq!(
+            make(
+                AgentStatus::Idle,
+                true,
+                true,
+                false,
+                "Live audit done, ready to close"
             )
             .subtitle(),
             None
