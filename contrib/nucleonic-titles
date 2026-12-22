@@ -929,10 +929,14 @@ def resolve_session_intel(
             (bool(prompt_key) and prompt_key != entry.get("prompt_key"))
             or (len(prompts) > int(entry.get("prompt_count") or 0))
         )
-        plan_changed = bool(plan_sig) and plan_sig != entry.get("plan_sig")
-        settled_shift = phase in ("settled", "blocked") and (
-            phase != entry.get("phase") or (reply_key and reply_key != entry.get("reply_key"))
+        plan_changed = bool(plan_sig) and not plan_sig.endswith(":") and plan_sig != entry.get("plan_sig")
+        just_settled = entry.get("phase") == "working" and phase in ("settled", "blocked")
+        final_reply_landed = (
+            phase in ("settled", "blocked")
+            and bool(reply_key)
+            and reply_key != entry.get("reply_key")
         )
+        settled_shift = phase in ("settled", "blocked") and phase != entry.get("phase")
         long_work_shift = (
             phase == "working"
             and elapsed >= INTEL_WORKING_REFRESH_S
@@ -940,7 +944,9 @@ def resolve_session_intel(
         )
 
         need_llm = False
-        if first_time:
+        if first_time or just_settled:
+            need_llm = True
+        elif final_reply_landed and elapsed >= 3.0:
             need_llm = True
         elif prompt_changed:
             pkey = (session_id, prompt_key or str(len(prompts)))
@@ -1103,6 +1109,21 @@ def sync_once(
 
     # Pre-collect current open sibling titles so joint synthesis avoids leading-word collisions.
     open_titles: dict[str, str] = {}
+    # Process blocked and newly-settled panes first so completion notifications update immediately.
+    panes = sorted(
+        panes,
+        key=lambda p: (
+            0 if str(p.get("agent_status") or "").lower() == "blocked"
+            else (
+                1
+                if str(p.get("agent_status") or "").lower() != "working"
+                and isinstance(p.get("agent_session"), dict)
+                and (_focus_store.get(str(p["agent_session"].get("value") or "").strip()) or {}).get("phase") == "working"
+                else 2
+            )
+        ),
+    )
+
     for pane in panes:
         if not pane.get("agent"):
             continue
@@ -1118,6 +1139,21 @@ def sync_once(
         )
         if t:
             open_titles[sid] = t
+
+    # Process blocked and newly-settled panes first so completion notifications update immediately.
+    panes = sorted(
+        panes,
+        key=lambda p: (
+            0 if str(p.get("agent_status") or "").lower() == "blocked"
+            else (
+                1
+                if str(p.get("agent_status") or "").lower() != "working"
+                and isinstance(p.get("agent_session"), dict)
+                and (_focus_store.get(str(p["agent_session"].get("value") or "").strip()) or {}).get("phase") == "working"
+                else 2
+            )
+        ),
+    )
 
     for pane in panes:
         pane_id = str(pane.get("pane_id") or "")
