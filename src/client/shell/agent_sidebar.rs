@@ -35,10 +35,10 @@ pub(super) struct AgentRow {
     /// Optional user-written note shown under the session header (overrides `auto_focus`).
     pub(super) note: Option<String>,
     /// Live 1-line auto-generated status/focus from `session_focus` metadata token,
-    /// shown selectively when no manual `note` is set and the user needs a catch-up.
+    /// shown steadily when no manual `note` is set (never clears on click/focus).
     pub(super) auto_focus: Option<String>,
-    /// True when the user viewed this session within `AUTO_FOCUS_AWAY_WINDOW`.
-    pub(super) recently_visited: bool,
+    /// True while a newly-seen session temporarily holds its `Done` sort rank.
+    pub(super) hold_done_rank: bool,
     pub(super) rows: Vec<Vec<crate::ui::ResolvedToken>>,
 }
 
@@ -46,26 +46,18 @@ impl AgentRow {
     /// Text shown on the single-line subtitle under the session header, plus whether
     /// it is a pinned user note (`true`) or live auto-status (`false`).
     ///
-    /// Manual notes always display. Live auto-focus stays hidden on the focused
-    /// session, recently visited working sessions (< 3m), or phrases that repeat
-    /// the header; resting (`Idle`/`Done`/seen) and `Blocked` sessions keep their
-    /// summary visible so you always see what was last finished or what's next.
+    /// Manual notes always display. Live auto-focus stays visible steadily across
+    /// clicks and focus changes (so rows never shrink or lose context when clicked),
+    /// hiding only phrases that repeat the header.
     pub(super) fn subtitle(&self) -> Option<(&str, bool)> {
         if let Some(note) = self.note.as_deref() {
             return Some((note, true));
         }
         let focus = self.auto_focus.as_deref()?;
-        if self.focused || is_redundant_focus(&self.compact_title, focus) {
+        if is_redundant_focus(&self.compact_title, focus) {
             return None;
         }
-        let show = match self.status {
-            crate::api::schema::AgentStatus::Blocked
-            | crate::api::schema::AgentStatus::Done
-            | crate::api::schema::AgentStatus::Idle => true,
-            crate::api::schema::AgentStatus::Working => !self.recently_visited,
-            crate::api::schema::AgentStatus::Unknown => false,
-        };
-        show.then_some((focus, false))
+        Some((focus, false))
     }
 
     pub(super) fn display_height(&self) -> u16 {
@@ -194,10 +186,20 @@ pub(super) fn render_agent_panel(
     let mut rows = agent_rows(snapshot, config, None, &ClientEndpointId::Local, triage);
     if config.agent_panel_sort == crate::config::AgentPanelSortConfig::Priority {
         rows.sort_by_key(|row| {
+            let group = if row.hold_done_rank {
+                1
+            } else {
+                TriageState::status_group(row.status, row.seen, row.background)
+            };
+            let sort_status = if row.hold_done_rank {
+                crate::api::schema::AgentStatus::Done
+            } else {
+                row.status
+            };
             (
                 row.lane,
-                TriageState::status_group(row.status, row.seen, row.background),
-                std::cmp::Reverse(TriageState::lane_priority(row.status, row.manual_status)),
+                group,
+                std::cmp::Reverse(TriageState::lane_priority(sort_status, row.manual_status)),
             )
         });
     }
@@ -688,6 +690,7 @@ pub(super) fn agent_row(
         status: effective_status,
         seen,
         background,
+        hold_done_rank,
     } = triage.row_state(endpoint_id, agent);
     let state_text = if background {
         "background"
@@ -836,8 +839,6 @@ pub(super) fn agent_row(
         .filter(|v| !v.is_empty())
         .map(str::to_owned);
 
-    let recently_visited = triage.visited_recently(endpoint_id, agent);
-
     Some(AgentRow {
         pane_id: agent.pane_id.clone(),
         triage_key: TriageState::key_for(endpoint_id, agent),
@@ -854,7 +855,7 @@ pub(super) fn agent_row(
         icon_label,
         note: entry.note,
         auto_focus,
-        recently_visited,
+        hold_done_rank,
         rows,
     })
 }
@@ -887,9 +888,15 @@ pub(super) fn session_row(
     if others.is_empty() {
         return Some(lead);
     }
-    let group = |row: &AgentRow| TriageState::status_group(row.status, row.seen, row.background);
+    let group = |row: &AgentRow| {
+        if row.hold_done_rank {
+            1
+        } else {
+            TriageState::status_group(row.status, row.seen, row.background)
+        }
+    };
     lead.focused |= others.iter().any(|row| row.focused);
-    lead.recently_visited |= others.iter().any(|row| row.recently_visited);
+    lead.hold_done_rank |= others.iter().any(|row| row.hold_done_rank);
     if let Some(best) = others
         .iter()
         .filter(|row| group(row) < group(&lead))
@@ -1710,7 +1717,7 @@ mod status_tests {
                 icon_label: None,
                 note: None,
                 auto_focus: None,
-                recently_visited: false,
+                hold_done_rank: false,
                 rows: vec![
                     vec![crate::ui::ResolvedToken {
                         kind: crate::ui::ResolvedTokenKind::Custom("Build pipeline".into()),
@@ -1764,7 +1771,7 @@ mod status_tests {
             icon_label: Some("◆ opus²".into()),
             note: None,
             auto_focus: None,
-            recently_visited: false,
+            hold_done_rank: false,
             rows: vec![
                 vec![crate::ui::ResolvedToken {
                     kind: crate::ui::ResolvedTokenKind::Custom("Refactor auth".into()),
@@ -1813,7 +1820,7 @@ mod status_tests {
             icon_label: None,
             note: Some(long_note.into()),
             auto_focus: Some("Running DB migration check".into()),
-            recently_visited: false,
+            hold_done_rank: false,
             rows: vec![
                 vec![crate::ui::ResolvedToken {
                     kind: crate::ui::ResolvedTokenKind::Custom("DB migration".into()),
@@ -1847,52 +1854,37 @@ mod status_tests {
     }
 
     #[test]
-    fn auto_focus_suppresses_noise_by_focus_recency_status_and_redundancy() {
-        let make = |status: AgentStatus,
-                    focused: bool,
-                    seen: bool,
-                    recently_visited: bool,
-                    focus: &str| {
-            AgentRow {
-                pane_id: "p1".into(),
-                triage_key: "k1".into(),
-                background: false,
-                seen,
-                status,
-                focused,
-                lane: AgentLane::Now,
-                manual_status: None,
-                age: None,
-                remote_glyph: None,
-                compact_title: "Form editing".into(),
-                agent_icons: Vec::new(),
-                icon_label: None,
-                note: None,
-                auto_focus: Some(focus.into()),
-                recently_visited,
-                rows: vec![vec![], vec![]],
-            }
+    fn auto_focus_stays_steady_on_focus_and_suppresses_redundant_phrases() {
+        let make = |status: AgentStatus, focused: bool, seen: bool, focus: &str| AgentRow {
+            pane_id: "p1".into(),
+            triage_key: "k1".into(),
+            background: false,
+            seen,
+            status,
+            focused,
+            lane: AgentLane::Now,
+            manual_status: None,
+            age: None,
+            remote_glyph: None,
+            compact_title: "Form editing".into(),
+            agent_icons: Vec::new(),
+            icon_label: None,
+            note: None,
+            auto_focus: Some(focus.into()),
+            hold_done_rank: false,
+            rows: vec![vec![], vec![]],
         };
 
-        // Focused session hides auto-focus (you're looking at it).
+        // Focused and unfocused sessions both keep their status line steady (no vanish on click).
         assert_eq!(
-            make(
-                AgentStatus::Working,
-                true,
-                false,
-                false,
-                "Doing a prod release"
-            )
-            .subtitle(),
-            None
+            make(AgentStatus::Working, true, false, "Doing a prod release").subtitle(),
+            Some(("Doing a prod release", false))
         );
-        // Unfocused Idle / Seen sessions keep their what's-done / what's-next summary visible.
         assert_eq!(
             make(
                 AgentStatus::Idle,
-                false,
                 true,
-                false,
+                true,
                 "Live audit done, ready to close"
             )
             .subtitle(),
@@ -1903,69 +1895,14 @@ mod status_tests {
                 AgentStatus::Done,
                 false,
                 true,
-                false,
                 "Shipped to prod, monitoring"
             )
             .subtitle(),
             Some(("Shipped to prod, monitoring", false))
         );
-        // Focused Idle still hides auto-focus while you are viewing it.
         assert_eq!(
-            make(
-                AgentStatus::Idle,
-                true,
-                true,
-                false,
-                "Live audit done, ready to close"
-            )
-            .subtitle(),
-            None
-        );
-        // Recently visited working session stays clean 2 lines until away window expires.
-        assert_eq!(
-            make(
-                AgentStatus::Working,
-                false,
-                false,
-                true,
-                "Doing a prod release"
-            )
-            .subtitle(),
-            None
-        );
-        assert_eq!(
-            make(
-                AgentStatus::Working,
-                false,
-                false,
-                false,
-                "Doing a prod release"
-            )
-            .subtitle(),
-            Some(("Doing a prod release", false))
-        );
-        // Blocked and unseen Done surface immediately even if recently visited.
-        assert_eq!(
-            make(
-                AgentStatus::Blocked,
-                false,
-                false,
-                true,
-                "Needs deploy approval"
-            )
-            .subtitle(),
+            make(AgentStatus::Blocked, false, false, "Needs deploy approval").subtitle(),
             Some(("Needs deploy approval", false))
-        );
-        assert_eq!(
-            make(
-                AgentStatus::Done,
-                false,
-                false,
-                true,
-                "Prod release ready to review"
-            )
-            .subtitle(),
-            Some(("Prod release ready to review", false))
         );
         // Redundant focus that mostly repeats the header is suppressed.
         assert!(is_redundant_focus(
@@ -1978,14 +1915,7 @@ mod status_tests {
         ));
         assert!(!is_redundant_focus("Form editing", "Doing a prod release"));
         assert_eq!(
-            make(
-                AgentStatus::Working,
-                false,
-                false,
-                false,
-                "Form editing bug fix"
-            )
-            .subtitle(),
+            make(AgentStatus::Working, false, false, "Form editing bug fix").subtitle(),
             None
         );
     }

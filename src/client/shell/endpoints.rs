@@ -601,15 +601,22 @@ impl ClientShellState {
         agents.sort_by_key(|agent| agent.state_change_seq);
         let mut recency = self.endpoints[index].agent_recency.clone();
         for agent in agents {
-            let changed = previous
-                .and_then(|snapshot| {
-                    snapshot
-                        .agents
-                        .iter()
-                        .find(|previous| previous.pane_id == agent.pane_id)
-                })
-                .is_none_or(|previous| previous.state_change_seq != agent.state_change_seq);
-            if changed {
+            let prev = previous.and_then(|snapshot| {
+                snapshot
+                    .agents
+                    .iter()
+                    .find(|previous| previous.pane_id == agent.pane_id)
+            });
+            let changed =
+                prev.is_none_or(|previous| previous.state_change_seq != agent.state_change_seq);
+            // Clicking a Done session causes the server to acknowledge focus (Done -> Idle)
+            // and increment `state_change_seq`; don't bump recency so the clicked row stays put.
+            let is_focus_ack = prev.is_some_and(|previous| {
+                previous.agent_status == crate::api::schema::AgentStatus::Done
+                    && agent.agent_status == crate::api::schema::AgentStatus::Idle
+                    && agent.focused
+            });
+            if changed && !is_focus_ack {
                 next_recency = next_recency.saturating_add(1);
                 recency.insert(agent.pane_id.clone(), next_recency);
             }

@@ -851,7 +851,7 @@ fn compact_later_session_with_note_shows_marker_and_hover_tooltip() {
 }
 
 #[test]
-fn auto_focus_displays_selectively_and_manual_note_overrides_it() {
+fn auto_focus_stays_visible_on_focus_and_manual_note_overrides_it() {
     let mut state = state_with_sessions(&["alpha", "beta"]);
     let config: Config = toml::from_str(
         r#"
@@ -866,8 +866,7 @@ rows = [["state_icon", "$session_title"], ["state_text", "$agent_icon"]]
     state.config = shell;
     state.sidebar_width = 36;
 
-    // Make session 0 focused (should hide auto-focus) and session 1 unfocused & working
-    // with no recent visit (should show quiet auto-focus).
+    // Both focused and unfocused sessions keep their status line steady (no clearing on click).
     let auto_text = "Doing a prod release — waiting for canary metrics";
     let mut next = state.snapshot.as_deref().unwrap().clone();
     next.agents[0].focused = true;
@@ -883,22 +882,20 @@ rows = [["state_icon", "$session_title"], ["state_text", "$agent_icon"]]
     state.set_snapshot(Box::new(next));
 
     let frame = state.compose(110, 40).expect("frame with auto focus");
-    // Focused session stays clean (2 lines, no auto-focus hit).
     assert!(
-        !state
+        state
             .hits
             .agent_note_rows
             .iter()
             .any(|(_, ep, pid)| *ep == ClientEndpointId::Local && pid == "pane_s0"),
-        "focused session should not show auto-focus noise"
+        "focused session should keep its status line steady"
     );
-    // Unfocused working session (not recently visited) shows quiet auto-focus aligned at col 4.
     let focus_rect = state
         .hits
         .agent_note_rows
         .iter()
         .find(|(_, ep, pid)| *ep == ClientEndpointId::Local && pid == "pane_s1")
-        .expect("auto focus line hit for unfocused working session")
+        .expect("auto focus line hit")
         .0;
     let line: String = frame.cells[usize::from(focus_rect.y) * usize::from(frame.width)
         ..usize::from(focus_rect.y) * usize::from(frame.width) + 36]
@@ -956,7 +953,7 @@ rows = [["state_icon", "$session_title"], ["state_text", "$agent_icon"]]
 
     // Clearing the manual note falls right back to live auto-focus.
     let base = state.triage.resolve(&ClientEndpointId::Local, &agent);
-    state.triage.set_note(key.clone(), fb, base, None);
+    state.triage.set_note(key, fb, base, None);
     let restored = state.compose(110, 40).expect("restored focus frame");
     let restored_line: String = restored.cells[usize::from(focus_rect.y)
         * usize::from(restored.width)
@@ -968,17 +965,55 @@ rows = [["state_icon", "$session_title"], ["state_text", "$agent_icon"]]
         restored_line.starts_with("    Doing a prod release"),
         "{restored_line:?}"
     );
+}
 
-    // Visiting the session recently suppresses its auto-focus while still Working,
-    // keeping the row clean until the away window elapses or it finishes/blocks.
-    state.triage.record_visit_at(key, std::time::Instant::now());
-    let _ = state.compose(110, 40).expect("recently visited frame");
+#[test]
+fn clicking_and_leaving_a_done_session_holds_its_position_instead_of_teleporting() {
+    let mut state = state_with_sessions(&["done_a", "working_b"]);
+    // Transition done_a through Working -> Idle so EndpointAgentPresentation projects Done.
+    let mut next = state.snapshot.as_deref().unwrap().clone();
+    next.agents[0].agent_status = AgentStatus::Working;
+    next.agents[0].state_change_seq = 9;
+    next.agents[1].agent_status = AgentStatus::Working;
+    next.agents[1].state_change_seq = 5;
+    state.set_snapshot(Box::new(next.clone()));
+
+    next.agents[0].agent_status = AgentStatus::Idle;
+    next.agents[0].state_change_seq = 10;
+    state.set_snapshot(Box::new(next.clone()));
+    state.compose(100, 50).expect("initial frame");
+    assert_eq!(order(&state), ["session:k0", "session:k1"]);
+
+    // Click onto done_a (server acknowledges focus as Done -> Idle with new seq).
+    next.agents[0].focused = true;
+    next.agents[0].agent_status = AgentStatus::Idle;
+    next.agents[0].state_change_seq = 11;
+    state.set_snapshot(Box::new(next.clone()));
+    state.compose(100, 50).expect("focused done_a");
+    assert_eq!(order(&state), ["session:k0", "session:k1"]);
+
+    // Click away onto working_b: done_a turns seen in place without instantly teleporting.
+    next.agents[0].focused = false;
+    next.agents[1].focused = true;
+    state.set_snapshot(Box::new(next));
+    state.compose(100, 50).expect("left done_a");
     assert!(
-        !state
-            .hits
-            .agent_note_rows
-            .iter()
-            .any(|(_, ep, pid)| *ep == ClientEndpointId::Local && pid == "pane_s1"),
-        "recently visited working session should stay clean (2 lines)"
+        state
+            .triage
+            .resolve(
+                &ClientEndpointId::Local,
+                &state.snapshot.as_deref().unwrap().agents[0]
+            )
+            .seen
     );
+    assert_eq!(
+        order(&state),
+        ["session:k0", "session:k1"],
+        "newly seen session should stay in place briefly instead of teleporting on click"
+    );
+
+    // Once the brief sort hold expires, seen settles cleanly below working.
+    state.triage.expire_seen_sort_hold();
+    state.compose(100, 50).expect("settled after hold");
+    assert_eq!(order(&state), ["session:k1", "session:k0"]);
 }

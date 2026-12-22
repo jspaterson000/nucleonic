@@ -52,30 +52,33 @@ TRUNK_BRANCHES = {"main", "master", "HEAD", ""}
 INTEL_SYSTEM_PROMPT = (
     "You maintain the sidebar Header and live Focus subtitle for a coding agent session.\n"
     'Return STRICT JSON ONLY (no markdown, no explanation): {"header": "...", "focus": "..." or null}\n\n'
-    "HEADER rules (specific + high-level — instant recognition in 0.5 seconds):\n"
-    "- 2 to 4 words (max 34 chars). Plain sentence case (keep acronyms & proper nouns like AWS, iOS, PR, QA, API, SSO).\n"
+    "HEADER rules (instant 0.5-second self-explanatory identity — MUST pass the 'of what? / for whom?' test):\n"
+    "- 2 to 5 short words (max 34 chars). Plain sentence case (keep acronyms & proper nouns like AWS, iOS, PR, QA, API, SSO, S3).\n"
     "- No colons, quotes, periods, or Title Case. Never name the AI tool (Claude, Codex, Gemini) unless configuring it.\n"
-    "- ALWAYS preserve concrete anchors — customer/client/org names, product/app names, specific features, or systems! "
-    "High-level does NOT mean vague or generic.\n"
-    "  * NEVER drop WHO or WHICH specific thing the work is for (e.g. 'Production data load' is BAD if it hides who for -> 'Acme & Beta data load' is GOOD; "
-    "'Sidebar status' is vague -> 'Nucleonic sidebar UX' is GOOD; 'Workspace tabs' hides what's broken -> 'Workspace tab layout' is GOOD).\n"
-    "  * When two client/org names are involved, abbreviate neatly with '&' or '/' if needed to stay within 34 chars.\n"
-    "- Keep the scope high-level (overarching initiative/feature/client workstream), NOT a micro-step or single prompt tweak.\n"
-    "- Use ALL dossier evidence (recent prompts, agent plan checklist, assistant narrative, git branch, touched files) — "
-    "do NOT get misled by vague prompts like 'fix this' or 'go ahead'.\n"
+    "- NEVER waste characters repeating the Project folder name (it is already shown right below the header on line 1).\n"
+    "- SELF-CHECK — 'OF WHAT?' TEST (CRITICAL):\n"
+    "  * Read your candidate header and ask: 'if I glance ONLY at this header tomorrow, do I know EXACTLY what this session is at its highest level?'\n"
+    "  * NEVER end on an orphan vague word like 'audit', 'check', 'review', 'accuracy', 'status', 'update', 'updates', 'editing', 'work', or 'task' without naming the CONCRETE subject!\n"
+    "  * Abbreviate long multi-word names cleanly so the ACTUAL SUBJECT ALWAYS fits.\n"
+    "  * Only include a client/customer name when the work is actually FOR that client — NEVER grab a client name merely because a release was spot-checked in their account.\n"
+    "  * Contrast:\n"
+    "    BAD: 'Production data load' (who for?) / 'Acme & Beta audit' (audit of what?) -> GOOD: 'Acme/Beta prod data loads'\n"
+    "    BAD: 'Sidebar accuracy' (accuracy of what?) -> GOOD: 'Nucleonic sidebar UX'\n"
+    "    BAD: 'Workspace tabs' (what about them?) -> GOOD: 'Workspace tab layout & S3'\n"
+    "- Use ALL dossier evidence (full prompts, agent plan checklist, assistant narrative, git branch, recent commits, touched files).\n"
     "- Stay current: ignore a single quick side detour ('restart app', 'copy to clipboard'), "
     "but DO update the header promptly when the session moved on to a new overarching task, client, feature, or release.\n"
     "- NEVER start with the same first word (or 4-char stem) as any title in 'Other open headers'.\n"
     "- If 'Header locked by user' is set, return that exact header verbatim.\n\n"
     "FOCUS rules (high-level status or what's-done / what's-next BEYOND the header):\n"
     "- 3 to 7 words (hard max 52 chars). Plain English, sentence case, no first person ('I ...'), no quotes, no trailing period.\n"
-    "- NEVER repeat or rephrase the subject/names already in your Header! Add ONLY the macro phase, last big thing completed, or what's next.\n"
+    "- NEVER repeat or rephrase words already in your Header! Add ONLY the macro phase, last big thing completed, or what's next.\n"
     "  Good pairs:\n"
-    "  * Header 'Cloud migration' -> Focus 'Deploying Stage 1, building DB' (working)\n"
-    "  * Header 'Acme & Beta data load' -> Focus 'Both live orgs audited clean' (idle/done)\n"
-    "  * Header 'Form editing release' -> Focus 'Shipped to prod, checks passed' (idle/done)\n"
-    "  * Header 'Workspace tab layout' -> Focus 'Fix committed, verified locally' (idle/done)\n"
-    "  * Header 'Nucleonic sidebar UX' -> Focus 'Refining headers and status lines' (working)\n"
+    "  * Header 'Cloud prod migration' -> Focus 'Deploying Stage 1, standing up DB' (working)\n"
+    "  * Header 'Acme/Beta prod data loads' -> Focus 'Both live orgs verified clean' (idle/done)\n"
+    "  * Header 'Prod release & Chrome QA' -> Focus 'Live in prod, all pages checked' (idle/done)\n"
+    "  * Header 'Workspace tab layout & S3' -> Focus 'Layout fix landed, starting S3 fix' (working)\n"
+    "  * Header 'Nucleonic sidebar UX' -> Focus 'Refining headers and click stability' (working)\n"
     "  * Header 'Billing exports' -> Focus 'Needs deploy approval' (blocked)\n"
     "- Zoom WAY OUT from micro-steps, housekeeping, or raw shell commands.\n"
     "- Match State:\n"
@@ -175,7 +178,7 @@ _transcript_paths: dict[tuple[str, str], Path] = {}
 _tail_exec_cache: dict[tuple[str, str], tuple[tuple[int, int], dict[str, Any]]] = {}
 _hist_prompts_cache: dict[Path, tuple[tuple[int, int], dict[str, list[str]]]] = {}
 _agy_prompts_cache: dict[Path, tuple[tuple[int, int], list[str]]] = {}
-_git_branch_cache: dict[str, tuple[float, str | None]] = {}
+_git_branch_cache: dict[str, tuple[float, str | None, list[str]]] = {}
 _focus_store: dict[str, dict[str, Any]] = {}
 _prompt_seen: dict[tuple[str, str], float] = {}
 _focus_disk_loaded = False
@@ -350,33 +353,45 @@ def _compact_path(raw_path: str) -> str:
     return parts[-1] if parts else ""
 
 
-def _git_branch_for_cwd(cwd: str) -> str | None:
+def _git_info_for_cwd(cwd: str) -> tuple[str | None, list[str]]:
     if not cwd or not os.path.isdir(cwd):
-        return None
-    m = re.search(r"/worktrees/([^/]+(?:/[^/]+)?)", cwd)
-    if m:
-        return m.group(1)
+        return None, []
     now = time.monotonic()
     hit = _git_branch_cache.get(cwd)
-    if hit and now - hit[0] < 30.0:
-        return hit[1]
+    if hit and now - hit[0] < 60.0:
+        return hit[1], hit[2]
     branch: str | None = None
+    m = re.search(r"/worktrees/([^/]+(?:/[^/]+)?)", cwd)
+    if m:
+        branch = m.group(1)
+    commits: list[str] = []
     try:
-        res = subprocess.run(
-            ["git", "-C", cwd, "rev-parse", "--abbrev-ref", "HEAD"],
-            capture_output=True,
-            text=True,
-            timeout=2,
-            check=False,
-        )
-        if res.returncode == 0:
-            b = res.stdout.strip()
-            if b and b not in TRUNK_BRANCHES:
-                branch = b
+        if not branch:
+            res = subprocess.run(
+                ["git", "-C", cwd, "rev-parse", "--abbrev-ref", "HEAD"],
+                capture_output=True,
+                text=True,
+                timeout=2,
+                check=False,
+            )
+            if res.returncode == 0:
+                b = res.stdout.strip()
+                if b and b not in TRUNK_BRANCHES:
+                    branch = b
+        if branch:
+            log_res = subprocess.run(
+                ["git", "-C", cwd, "log", "-n", "3", "--no-merges", "--format=%s"],
+                capture_output=True,
+                text=True,
+                timeout=2,
+                check=False,
+            )
+            if log_res.returncode == 0:
+                commits = [ln.strip()[:90] for ln in log_res.stdout.splitlines() if ln.strip()]
     except (OSError, subprocess.SubprocessError):
         pass
-    _git_branch_cache[cwd] = (now, branch)
-    return branch
+    _git_branch_cache[cwd] = (now, branch, commits)
+    return branch, commits
 
 
 def _distill_request(text: str) -> str:
@@ -449,7 +464,7 @@ def _history_prompts_by_session(path: Path, id_key: str, text_key: str) -> dict[
                 raw = str(row.get(text_key) or "").strip()
                 if any(raw.lower().startswith(p) for p in NOISE_PREFIXES):
                     continue
-                cleaned = _clean_text(raw)[:320]
+                cleaned = _clean_text(raw)[:480]
                 if len(cleaned) < 8:
                     continue
                 s_set = seen.setdefault(sid, set())
@@ -487,7 +502,7 @@ def _session_user_prompts(session_id: str, kind: str) -> list[str]:
                         continue
                     if row.get("type") != "USER_INPUT":
                         continue
-                    cleaned = _clean_text(str(row.get("content") or ""))[:320]
+                    cleaned = _clean_text(str(row.get("content") or ""))[:480]
                     if len(cleaned) < 8 or any(cleaned.lower().startswith(p) for p in NOISE_PREFIXES):
                         continue
                     if cleaned not in seen:
@@ -552,13 +567,15 @@ def _format_plan_steps(items: Any, title_keys: tuple[str, ...]) -> tuple[list[st
 
 
 def _extract_tail_execution(session_id: str, kind: str, cwd: str) -> dict[str, Any]:
+    git_branch, git_commits = _git_info_for_cwd(cwd)
     empty: dict[str, Any] = {
         "plan": [],
         "plan_sig": "",
         "replies": [],
         "touched": [],
         "subagents": [],
-        "branch": _git_branch_for_cwd(cwd),
+        "branch": git_branch,
+        "commits": git_commits,
         "size": 0,
         "tail_users": [],
     }
@@ -723,7 +740,8 @@ def _extract_tail_execution(session_id: str, kind: str, cwd: str) -> dict[str, A
         "replies": replies[-3:],
         "touched": touched[-6:],
         "subagents": subagents[-3:],
-        "branch": branch or _git_branch_for_cwd(cwd),
+        "branch": branch or git_branch,
+        "commits": git_commits,
         "size": size,
         "tail_users": tail_users[-4:],
     }
@@ -888,9 +906,10 @@ def resolve_session_intel(
     exec_info = _extract_tail_execution(session_id, kind, cwd=cwd)
     if not prompts and exec_info["tail_users"]:
         prompts = exec_info["tail_users"]
-    substantive = [p for p in prompts if len(p) >= 16 and not SHORT_ACK_RE.match(p)] or prompts
-    opening = substantive[0][:180] if len(substantive) > 4 else ""
-    recent = [p[:220] for p in substantive[-4:]]
+    substantive = [p for p in prompts if len(p) >= 20 and not SHORT_ACK_RE.match(p)] or prompts
+    meaty_early = [p for p in substantive[:-4] if len(p) >= 50]
+    opening = meaty_early[0][:320] if meaty_early else (substantive[0][:320] if len(substantive) > 4 else "")
+    recent = [p[:420] for p in substantive[-4:]]
     prompt_key = recent[-1][:140] if recent else ""
     plan_sig = str(exec_info["plan_sig"] or "")
     reply_key = exec_info["replies"][-1][:120] if exec_info["replies"] else ""
@@ -942,6 +961,8 @@ def resolve_session_intel(
                 lines.append(f"Project folder: {folder}")
             if exec_info["branch"]:
                 lines.append(f"Git branch: {exec_info['branch']}")
+            if exec_info.get("commits"):
+                lines.append("Recent branch commits: " + " | ".join(exec_info["commits"]))
             if locked_title:
                 lines.append(f"Header locked by user (MUST return verbatim): {locked_title}")
             else:

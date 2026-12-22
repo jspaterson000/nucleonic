@@ -312,7 +312,7 @@ pub(super) fn aggregate_agent_rows_triaged<'a>(
                 .unwrap_or_else(|| triage.row_state(row.endpoint.endpoint_id, row.agent));
             let status = state.status;
             let lane = super::triage::TriageState::display_lane(&entry, status);
-            let prio = super::triage::TriageState::lane_priority(status, entry.status);
+            let prio = super::triage::TriageState::lane_priority(state.sort_status(), entry.status);
             let group = state.group();
             (
                 lane,
