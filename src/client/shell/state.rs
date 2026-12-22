@@ -96,6 +96,9 @@ pub(super) struct ShellHitMap {
     pub(super) pane_splits: Vec<PaneSplitHit>,
     pub(super) agents: Vec<(Rect, String)>,
     pub(super) endpoint_agents: Vec<(Rect, ClientEndpointId, String)>,
+    /// Note lines (and compact `Later` rows that carry a note) that open the
+    /// full-note popover on hover.
+    pub(super) agent_note_rows: Vec<(Rect, ClientEndpointId, String)>,
     pub(super) agent_body: Rect,
     pub(super) agent_scrollbar: Rect,
     pub(super) agent_scroll_metrics: Option<crate::pane::ScrollMetrics>,
@@ -326,6 +329,12 @@ pub(super) enum ClientRenameTarget {
         fallback_key: String,
         session_key: Option<String>,
     },
+    SessionNote {
+        endpoint_id: ClientEndpointId,
+        pane_id: String,
+        triage_key: String,
+        fallback_key: String,
+    },
 }
 
 #[derive(Debug)]
@@ -537,6 +546,8 @@ pub(super) enum ClientContextMenuAction {
     ToggleRightClickPassthrough,
     ClosePane,
     AgentRetitle,
+    AgentNote,
+    AgentClearNote,
     AgentMarkHandled,
     AgentRemoveWorktree,
     AgentMoveNow,
@@ -573,6 +584,7 @@ pub(super) enum ClientContextMenuTarget {
         triage_key: String,
         fallback_key: String,
         session_key: Option<String>,
+        has_note: bool,
         lane: super::triage::AgentLane,
         is_done: bool,
         state_change_seq: u64,
@@ -927,6 +939,8 @@ pub(crate) struct ClientShellState {
     pub(super) hovered_usage_row: Option<usize>,
     /// Sidebar session row currently under the pointer (subtle hover highlight).
     pub(super) hovered_agent: Option<(ClientEndpointId, String)>,
+    /// Sidebar session note line currently under the pointer (shows full-note hover card).
+    pub(super) hovered_agent_note: Option<(ClientEndpointId, String)>,
     /// Sidebar machine row currently under the pointer (subtle hover highlight).
     pub(super) hovered_machine: Option<ClientEndpointId>,
     pub(super) tab_scroll: usize,
@@ -1116,6 +1130,7 @@ impl ClientShellState {
             last_attention_origin: None,
             hovered_usage_row: None,
             hovered_agent: None,
+            hovered_agent_note: None,
             hovered_machine: None,
             tab_scroll: 0,
             mobile_switcher_scroll: 0,

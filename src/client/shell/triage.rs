@@ -88,6 +88,10 @@ pub(super) struct TriageEntry {
     /// Name the user gave this session. Replaces the auto title in the list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) name: Option<String>,
+    /// Optional note the user left on this session (shown under the session
+    /// header in the sidebar; hover to view the full note).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) note: Option<String>,
     /// You have looked at this finished session and moved on. It stays in
     /// its lane, below the sessions that still want you, marked "seen".
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -104,7 +108,10 @@ const STALE_DAYS: u32 = 7;
 impl TriageEntry {
     /// Only automatic flags (done / seen): nothing the user chose.
     fn is_flag_only(&self) -> bool {
-        self.lane == AgentLane::Now && self.status.is_none() && self.name.is_none()
+        self.lane == AgentLane::Now
+            && self.status.is_none()
+            && self.name.is_none()
+            && self.note.is_none()
     }
 
     fn is_default(&self) -> bool {
@@ -112,6 +119,7 @@ impl TriageEntry {
             && self.status.is_none()
             && !self.ready
             && self.name.is_none()
+            && self.note.is_none()
             && !self.seen
     }
 }
@@ -461,11 +469,16 @@ impl TriageState {
             .map(str::trim)
             .filter(|name| !name.is_empty())
             .map(str::to_owned);
+        let note = token_value(&agent.tokens, "triage_note")
+            .map(str::trim)
+            .filter(|note| !note.is_empty())
+            .map(str::to_owned);
         TriageEntry {
             lane,
             status,
             ready: false,
             name,
+            note,
             seen: false,
             live_day: None,
         }
@@ -487,6 +500,43 @@ impl TriageState {
         entry.name = name
             .map(|name| name.trim().to_owned())
             .filter(|name| !name.is_empty());
+        if entry.is_default() {
+            self.items.remove(&key);
+        } else {
+            self.items.insert(key, entry.clone());
+        }
+        self.save();
+        entry
+    }
+
+    /// Attach a personal note to a session; `None` or blank clears it.
+    pub(super) fn set_note(
+        &mut self,
+        key: String,
+        fallback: String,
+        base: TriageEntry,
+        note: Option<String>,
+    ) -> TriageEntry {
+        let mut entry = self
+            .items
+            .remove(&fallback)
+            .or_else(|| self.items.get(&key).cloned())
+            .unwrap_or(base);
+        entry.note = note.and_then(|note| {
+            let cleaned = note
+                .chars()
+                .map(|ch| {
+                    if matches!(ch, '\r' | '\n' | '\t') {
+                        ' '
+                    } else {
+                        ch
+                    }
+                })
+                .filter(|ch| !ch.is_control())
+                .collect::<String>();
+            let trimmed = cleaned.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_owned())
+        });
         if entry.is_default() {
             self.items.remove(&key);
         } else {
@@ -779,11 +829,61 @@ mod tests {
         let a = agent(
             "w1:p1",
             AgentStatus::Idle,
-            vec![("triage_lane", "next"), ("triage_status", "review")],
+            vec![
+                ("triage_lane", "next"),
+                ("triage_status", "review"),
+                ("triage_note", "check webhook retries before merge"),
+            ],
         );
         let entry = triage.resolve(&ClientEndpointId::Local, &a);
         assert_eq!(entry.lane, AgentLane::Next);
         assert_eq!(entry.status, Some(ManualStatus::Review));
+        assert_eq!(
+            entry.note.as_deref(),
+            Some("check webhook retries before merge")
+        );
+    }
+
+    #[test]
+    fn note_persists_survives_pruning_and_clears_when_blank() {
+        let mut triage = TriageState::default();
+        let ep = ClientEndpointId::Local;
+        let a = agent("w1:p1", AgentStatus::Idle, vec![("session_key", "s-note")]);
+        let key = TriageState::key_for(&ep, &a);
+        let fb = TriageState::fallback_key(&ep, &a.pane_id);
+
+        let saved = triage.set_note(
+            key.clone(),
+            fb.clone(),
+            TriageEntry::default(),
+            Some("  check rounding\non negative totals\t ".into()),
+        );
+        assert_eq!(
+            saved.note.as_deref(),
+            Some("check rounding on negative totals")
+        );
+
+        // User notes must never be pruned as stale automatic flags.
+        triage.items.get_mut(&key).unwrap().live_day = Some(1);
+        assert!(!triage.prune_stale(500));
+        assert_eq!(
+            triage.resolve(&ep, &a).note.as_deref(),
+            Some("check rounding on negative totals")
+        );
+
+        // Serde round-trip preserves the note.
+        let json = serde_json::to_string(&triage).unwrap();
+        let loaded: TriageState = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            loaded.resolve(&ep, &a).note.as_deref(),
+            Some("check rounding on negative totals")
+        );
+
+        // Clearing via whitespace-only note drops the entry when otherwise default.
+        let base = triage.resolve(&ep, &a);
+        let cleared = triage.set_note(key.clone(), fb, base, Some("   \n\t ".into()));
+        assert_eq!(cleared.note, None);
+        assert!(!triage.items.contains_key(&key));
     }
 
     #[test]

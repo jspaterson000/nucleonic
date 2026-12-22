@@ -1003,6 +1003,30 @@ impl ClientShellState {
                 }
                 None
             }
+            ClientRenameTarget::SessionNote {
+                endpoint_id,
+                pane_id,
+                triage_key,
+                fallback_key,
+            } => {
+                let base = self
+                    .find_endpoint_agent(&endpoint_id, &pane_id)
+                    .map(|agent| self.triage.resolve(&endpoint_id, agent))
+                    .unwrap_or_default();
+                let entry =
+                    self.triage
+                        .set_note(triage_key, fallback_key, base, Some(trimmed.to_owned()));
+                if entry.note.is_none()
+                    && self
+                        .hovered_agent_note
+                        .as_ref()
+                        .is_some_and(|(ep, pid)| ep == &endpoint_id && pid == &pane_id)
+                {
+                    self.hovered_agent_note = None;
+                }
+                self.sync_triage_metadata(&endpoint_id, &pane_id, &entry, outcome);
+                None
+            }
             ClientRenameTarget::Pane { pane_id } => Some(crate::api::schema::Method::PaneRename(
                 crate::api::schema::PaneRenameParams {
                     pane_id,

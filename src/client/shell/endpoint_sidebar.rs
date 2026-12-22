@@ -804,6 +804,7 @@ pub(super) fn render_expanded(
         config,
         state.triage,
         state.hovered_agent,
+        state.hovered_agent_note,
         state.agent_scroll,
         hits,
     );

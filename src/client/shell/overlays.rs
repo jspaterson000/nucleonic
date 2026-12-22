@@ -646,7 +646,12 @@ fn render_rename_overlay(
     v: &ClientRenameOverlay,
     p: &Palette,
 ) -> Option<OverlayRender> {
-    let q = popup(b.area, 56, 7)?;
+    let width = if matches!(v.target, ClientRenameTarget::SessionNote { .. }) {
+        72
+    } else {
+        56
+    };
+    let q = popup(b.area, width, 7)?;
     let i = panel(b, q, p.accent, p.panel_bg)?;
     put_text(
         b,

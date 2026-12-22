@@ -20,6 +20,55 @@ fn restore_mode_bar(
 }
 
 impl ClientShellState {
+    fn hovered_agent_note_payload(&self) -> Option<(Rect, &'static str, String)> {
+        let (endpoint_id, pane_id) = self.hovered_agent_note.as_ref()?;
+        let anchor_rect = self
+            .hits
+            .agent_note_rows
+            .iter()
+            .find(|(_, ep, pid)| ep == endpoint_id && pid == pane_id)
+            .map(|(rect, _, _)| *rect)?;
+        let agent = self.find_endpoint_agent(endpoint_id, pane_id)?;
+        if let Some(note) = self.triage.resolve(endpoint_id, agent).note {
+            return Some((anchor_rect, " note ", note));
+        }
+        // Fall back to live `session_focus` (checking split-tab companions too).
+        let focus = self
+            .endpoints
+            .iter()
+            .find(|ep| &ep.endpoint_id == endpoint_id)
+            .and_then(|ep| ep.snapshot.as_deref())
+            .or_else(|| {
+                (endpoint_id == &self.active_endpoint_id)
+                    .then(|| self.snapshot.as_deref())
+                    .flatten()
+            })
+            .and_then(|snapshot| {
+                let members =
+                    super::tab_sessions::members(snapshot, pane_id, self.config.agent_first_sidebar);
+                // Prefer the most urgent member's focus if it has one, else lead/any member.
+                let mut candidates: Vec<_> = members
+                    .into_iter()
+                    .filter_map(|member| {
+                        let text = super::triage::token_value(&member.tokens, "session_focus")
+                            .map(str::trim)
+                            .filter(|v| !v.is_empty())?;
+                        let group = self.triage.row_state(endpoint_id, member).group();
+                        Some((group, text.to_owned()))
+                    })
+                    .collect();
+                candidates.sort_by_key(|(group, _)| *group);
+                candidates.into_iter().next().map(|(_, text)| text)
+            })
+            .or_else(|| {
+                super::triage::token_value(&agent.tokens, "session_focus")
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty())
+                    .map(str::to_owned)
+            })?;
+        Some((anchor_rect, " focus ", focus))
+    }
+
     fn compose_unavailable(&mut self, cols: u16, rows: u16) -> FrameData {
         let layout = self.layout(cols, rows);
         let mut buffer = Buffer::empty(Rect::new(0, 0, cols, rows));
@@ -81,6 +130,7 @@ impl ClientShellState {
             workspace_drop_indicator_row: None,
             hovered_usage_row: self.hovered_usage_row,
             hovered_agent: self.hovered_agent.as_ref(),
+            hovered_agent_note: self.hovered_agent_note.as_ref(),
             hovered_machine: self.hovered_machine.as_ref(),
         };
         if let Some(snapshot) = local_snapshot {
@@ -148,6 +198,20 @@ impl ClientShellState {
                 1,
                 &self.config.palette,
             );
+        }
+        if self.overlay.is_none() && !self.sidebar_collapsed && layout.mobile_header.is_empty() {
+            if let Some((anchor_rect, label, note)) = self.hovered_agent_note_payload() {
+                let _ = agent_sidebar::render_note_tooltip(
+                    &mut buffer,
+                    sidebar,
+                    anchor_rect,
+                    label,
+                    &note,
+                    &self.config.palette,
+                );
+            } else if self.hovered_agent_note.is_some() {
+                self.hovered_agent_note = None;
+            }
         }
         FrameData::from_ratatui_buffer_with_hyperlinks(&buffer, None, &[])
     }
@@ -242,6 +306,7 @@ impl ClientShellState {
                 workspace_drop_indicator_row,
                 hovered_usage_row: self.hovered_usage_row,
                 hovered_agent: self.hovered_agent.as_ref(),
+                hovered_agent_note: self.hovered_agent_note.as_ref(),
                 hovered_machine: self.hovered_machine.as_ref(),
             },
         );
@@ -651,6 +716,31 @@ impl ClientShellState {
         restore_mode_bar(&mut frame, mode_bar, mode_bar_cells.as_deref());
         if let Some(bar) = mode_bar {
             occlusion.cover(bar);
+        }
+        if self.overlay.is_none()
+            && surface.popup.is_none()
+            && !self.sidebar_collapsed
+            && layout.mobile_header.is_empty()
+        {
+            if let Some((anchor_rect, label, note)) = self.hovered_agent_note_payload() {
+                let cursor = frame.cursor.clone();
+                let mut composed = frame.to_ratatui_buffer()?;
+                if let Some(card_rect) = agent_sidebar::render_note_tooltip(
+                    &mut composed,
+                    layout.sidebar,
+                    anchor_rect,
+                    label,
+                    &note,
+                    &self.config.palette,
+                ) {
+                    occlusion.cover(card_rect);
+                    let next_cursor =
+                        cursor.filter(|cursor| !contains(card_rect, (cursor.x, cursor.y)));
+                    frame.replace_from_ratatui_buffer_preserving_effects(&composed, next_cursor);
+                }
+            } else if self.hovered_agent_note.is_some() {
+                self.hovered_agent_note = None;
+            }
         }
         if let Some(overlay) = self.overlay.as_ref() {
             let mut composed = frame.to_ratatui_buffer()?;

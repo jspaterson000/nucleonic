@@ -258,6 +258,7 @@ pub(super) struct ShellRenderState<'a> {
     pub(super) workspace_drop_indicator_row: Option<u16>,
     pub(super) hovered_usage_row: Option<usize>,
     pub(super) hovered_agent: Option<&'a (ClientEndpointId, String)>,
+    pub(super) hovered_agent_note: Option<&'a (ClientEndpointId, String)>,
     pub(super) hovered_machine: Option<&'a ClientEndpointId>,
 }
 
@@ -347,6 +348,7 @@ pub(super) fn render_shell(
         hits.workspaces.clear();
         hits.agents.clear();
         hits.endpoint_agents.clear();
+        hits.agent_note_rows.clear();
         hits.tab_scroll_left = Rect::default();
         hits.tab_scroll_right = Rect::default();
         hits.new_tab = Rect::default();

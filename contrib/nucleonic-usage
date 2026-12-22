@@ -332,6 +332,18 @@ def parse_provider_allowlist() -> set[str] | None:
     return items or None
 
 
+def claude_hook_is_linked() -> bool:
+    for name in (".claude", ".claude-2", ".claude2"):
+        settings = read_json(Path.home() / name / "settings.json")
+        if not isinstance(settings, dict):
+            continue
+        sl = settings.get("statusLine")
+        cmd = sl if isinstance(sl, str) else (sl.get("command") if isinstance(sl, dict) else "")
+        if isinstance(cmd, str) and ("nucleonic-usage" in cmd or "herdr-usage" in cmd):
+            return True
+    return False
+
+
 def collect_snapshot() -> dict[str, Any]:
     now = int(time.time())
     allow = parse_provider_allowlist()
@@ -342,7 +354,8 @@ def collect_snapshot() -> dict[str, Any]:
         if claude_entries:
             accounts.extend(claude_entries)
         elif allow is not None and "claude" in allow:
-            accounts.append({"provider": "claude", "status": "missing", "windows": []})
+            status = "waiting…" if claude_hook_is_linked() else "run setup"
+            accounts.append({"provider": "claude", "status": status, "windows": []})
 
     if allow is None or "codex" in allow:
         codex_entry = collect_codex(now)

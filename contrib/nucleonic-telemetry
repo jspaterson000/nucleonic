@@ -23,7 +23,11 @@ import time
 import tty
 
 DB_PATH = Path.home() / '.local/share/herdr/usage.db'
-CACHE_DIR = Path(os.environ.get('XDG_CACHE_HOME', str(Path.home() / '.cache'))) / 'herdr'
+_XDG_CACHE = Path(os.environ.get('XDG_CACHE_HOME', str(Path.home() / '.cache')))
+CACHE_DIRS = [
+    Path(os.environ.get('NUCLEONIC_USAGE_CACHE_DIR') or str(_XDG_CACHE / 'nucleonic')),
+    _XDG_CACHE / 'herdr',
+]
 
 _CUSTOM = os.environ.get('NUCLEONIC_CUSTOM_ICONS') == '1' or (
     sys.platform == 'darwin'
@@ -193,24 +197,46 @@ def load_data(range_hours):
 
     accounts = []
     specs = [
-        ('claude', 'Claude', '¹', TAG_C1, ICON_CLAUDE, ('usage-claude-api.json', 'usage-claude.json')),
-        ('claude2', 'Claude', '²', TAG_C2, ICON_CLAUDE, ('usage-claude2-api.json', 'usage-claude2.json')),
+        (
+            'claude',
+            'Claude',
+            '¹',
+            TAG_C1,
+            ICON_CLAUDE,
+            ('usage-claude-1.json', 'usage-claude-api.json', 'usage-claude.json'),
+        ),
+        (
+            'claude2',
+            'Claude',
+            '²',
+            TAG_C2,
+            ICON_CLAUDE,
+            ('usage-claude-2.json', 'usage-claude2-api.json', 'usage-claude2.json'),
+        ),
         ('codex', 'Codex', '', DIM, ICON_CODEX, ('usage-codex.json',)),
-        ('antigravity', 'Antigravity', '', DIM, ICON_AGY, ('usage-antigravity.json',)),
+        (
+            'antigravity',
+            'Antigravity',
+            '',
+            DIM,
+            ICON_AGY,
+            ('usage-antigravity.json', 'usage.d/antigravity.json'),
+        ),
     ]
     for key, label, tag, tag_col, icon, files in specs:
         w7 = w5 = scoped = None
-        for fn in files:
-            d = read_json(CACHE_DIR / fn)
-            for w in d.get('windows') or []:
-                mins = w.get('minutes', 0)
-                if mins >= 1440 and w7 is None:
-                    w7 = w
-                elif 0 < mins < 1440 and w5 is None:
-                    w5 = w
-            for s in d.get('scoped') or []:
-                if scoped is None:
-                    scoped = s
+        for cache_dir in CACHE_DIRS:
+            for fn in files:
+                d = read_json(cache_dir / fn)
+                for w in d.get('windows') or []:
+                    mins = w.get('minutes', 0)
+                    if mins >= 1440 and w7 is None:
+                        w7 = w
+                    elif 0 < mins < 1440 and w5 is None:
+                        w5 = w
+                for s in d.get('scoped') or []:
+                    if scoped is None:
+                        scoped = s
         accounts.append({
             'key': key,
             'label': label,

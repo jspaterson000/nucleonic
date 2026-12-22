@@ -65,6 +65,7 @@ Know exactly how fast you're burning across every provider, account, and machine
 ### Inbox-Zero Triage for Agents
 - **`Now / Next / Later` lanes** keep active and waiting agents at the top while parked sessions collapse into compact 1-line rows.
 - **Sticky `done` tracking** — clicking a finished agent to read its output keeps its green tick until you reply, move on (`seen`), or mark it handled.
+- **Live session focus & pinned notes** — sessions show a concise live 1-line status (`› …`) of what they're focusing on right now; right-click any session → **Add note** to pin a custom note (`↳ …`) that overrides the live status. Hover over either line to read the full wrapped card beside the sidebar.
 - **1-chord sweep** — press `Cmd+J` to jump straight to the highest-priority `needs me` or `done` session across Mac and remote Linux hosts; press `Cmd+J` again when caught up to **bounce right back** to where you were working. Press `Cmd+Shift+D` to mark handled and auto-advance to the next session waiting on you.
 - **Merged split-pane sessions** — pair Claude with Codex or a test runner in a split tab; Nucleonic keeps them on one sidebar row carrying both provider logos and surfacing whichever pane needs you.
 
@@ -74,8 +75,8 @@ Know exactly how fast you're burning across every provider, account, and machine
 - **Minimal Machines Bar** — hairline-embedded `─ machines ─` header matching `─ usage ─`, OS glyphs, active focus rail, dynamic height for 3+ machines, optional live CPU% pressure pills, and quiet `sleeping ○` status for on-demand cloud workers. See [`contrib/remote-workers.md`](./contrib/remote-workers.md).
 
 ### Interactive Setup & Zero-Friction Helpers
-- **`nucleonic setup`** — pure-black terminal wizard with live sidebar preview, automatic agent CLI detection, timestamped backup-before-write config generation, and a ready-to-run `~/.local/bin/nucleonic` wrapper.
-- **Privacy-first session titling & launcher** — `contrib/nucleonic-name` runs **100% locally** using a fast heuristic extractor by default (opt in to `NUCLEONIC_NAME_LLM=1` for LLM titles); `contrib/nucleonic-launch` gives `Cmd+N` a fast repo/worktree/host picker that supports wake-on-demand remote workers.
+- **`nucleonic setup`** — pure-black terminal wizard with live sidebar preview, automatic agent CLI detection, 1-click **usage account linking** (safely installs or chains Claude Code's `statusLine` hook with backup, optional 2nd Claude account, automatic Codex detection, and custom drop-ins), built-in **remote SSH machine linking** (`~/.ssh/config` discovery or manual host entry), and a ready-to-run `~/.local/bin/nucleonic` wrapper.
+- **Privacy-first session titling, live focus & launcher** — `contrib/nucleonic-titles` and `contrib/nucleonic-name` run **100% locally** using fast heuristic & transcript extractors by default (opt in to `NUCLEONIC_NAME_LLM=1` for LLM titles); `contrib/nucleonic-launch` gives `Cmd+N` a fast repo/worktree/host picker that supports wake-on-demand remote workers.
 
 ---
 

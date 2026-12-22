@@ -32,7 +32,30 @@ pub(super) struct AgentRow {
     /// or the bare logo when no `model` token is set. The space lets Ghostty render
     /// the PUA logo at full width.
     pub(super) icon_label: Option<String>,
+    /// Optional user-written note shown under the session header (overrides `auto_focus`).
+    pub(super) note: Option<String>,
+    /// Live 1-line auto-generated status/focus from `session_focus` metadata token,
+    /// shown when no manual `note` is set.
+    pub(super) auto_focus: Option<String>,
     pub(super) rows: Vec<Vec<crate::ui::ResolvedToken>>,
+}
+
+impl AgentRow {
+    /// Text shown on the single-line subtitle under the session header, plus whether
+    /// it is a pinned user note (`true`) or live auto-status (`false`).
+    pub(super) fn subtitle(&self) -> Option<(&str, bool)> {
+        if let Some(note) = self.note.as_deref() {
+            Some((note, true))
+        } else {
+            self.auto_focus.as_deref().map(|focus| (focus, false))
+        }
+    }
+
+    pub(super) fn display_height(&self) -> u16 {
+        let base = self.rows.len().max(1);
+        let subtitle = usize::from(self.subtitle().is_some());
+        base.saturating_add(subtitle).min(u16::MAX as usize) as u16
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -84,6 +107,7 @@ pub(super) fn render_agent_panel(
     config: &ClientShellConfig,
     triage: &TriageState,
     hovered_pane: Option<&str>,
+    hovered_agent_note: Option<&str>,
     agent_scroll: &mut usize,
     hits: &mut ShellHitMap,
 ) {
@@ -125,10 +149,18 @@ pub(super) fn render_agent_panel(
         |buffer, rect, row, compact, slot, hits| {
             hits.agents.push((rect, row.pane_id.clone()));
             let hovered = hovered_pane == Some(row.pane_id.as_str());
+            let note_hovered = hovered_agent_note == Some(row.pane_id.as_str());
             if compact {
-                render_compact_later_row(buffer, rect, row, slot, hovered, config);
-            } else {
-                render_agent_row(buffer, rect, row, slot, hovered, config);
+                render_compact_later_row(buffer, rect, row, slot, hovered, note_hovered, config);
+                if row.note.is_some() {
+                    hits.agent_note_rows
+                        .push((rect, ClientEndpointId::Local, row.pane_id.clone()));
+                }
+            } else if let Some(note_rect) =
+                render_agent_row(buffer, rect, row, slot, hovered, note_hovered, config)
+            {
+                hits.agent_note_rows
+                    .push((note_rect, ClientEndpointId::Local, row.pane_id.clone()));
             }
         },
     );
@@ -389,7 +421,7 @@ fn triaged_item_metrics<T>(
                 if *compact {
                     1
                 } else {
-                    agent_of(item).rows.len().max(1).min(u16::MAX as usize) as u16
+                    agent_of(item).display_height()
                 }
             }
         })
@@ -717,6 +749,12 @@ pub(super) fn agent_row(
     }
     let agent_icons = agent_icons.into_iter().collect();
 
+    let auto_focus = tokens
+        .get("session_focus")
+        .map(|v| v.trim())
+        .filter(|v| !v.is_empty())
+        .map(str::to_owned);
+
     Some(AgentRow {
         pane_id: agent.pane_id.clone(),
         triage_key: TriageState::key_for(endpoint_id, agent),
@@ -731,6 +769,8 @@ pub(super) fn agent_row(
         compact_title,
         agent_icons,
         icon_label,
+        note: entry.note,
+        auto_focus,
         rows,
     })
 }
@@ -774,6 +814,9 @@ pub(super) fn session_row(
         lead.seen = best.seen;
         lead.background = best.background;
         lead.age = best.age.clone();
+        if best.auto_focus.is_some() {
+            lead.auto_focus = best.auto_focus.clone();
+        }
         if best.status == crate::api::schema::AgentStatus::Blocked {
             lead.lane = AgentLane::Now;
         }
@@ -798,6 +841,9 @@ pub(super) fn session_row(
                 }
             }
         }
+    }
+    if lead.auto_focus.is_none() {
+        lead.auto_focus = others.iter().find_map(|row| row.auto_focus.clone());
     }
     let lead_label = lead.icon_label.clone();
     let labels = lead
@@ -994,6 +1040,7 @@ fn render_compact_later_row(
     row: &AgentRow,
     slot: Option<usize>,
     hovered: bool,
+    note_hovered: bool,
     config: &ClientShellConfig,
 ) {
     let palette = &config.palette;
@@ -1013,7 +1060,8 @@ fn render_compact_later_row(
         Span::styled("   ", row_style)
     };
     let icon_w = session_icons_width(&row.agent_icons);
-    let title_budget = (rect.width as usize).saturating_sub(6 + icon_w);
+    let note_w = usize::from(row.note.is_some()) * 2;
+    let title_budget = (rect.width as usize).saturating_sub(6 + icon_w + note_w);
     let title = truncate_chars(&row.compact_title, title_budget);
     let title_style = if row.focused {
         Style::default().fg(palette.text).bg(bg)
@@ -1040,7 +1088,33 @@ fn render_compact_later_row(
         .style(row_style)
         .render(rect, buffer);
 
+    if row.note.is_some() {
+        put_compact_note_marker(buffer, rect, &row.agent_icons, bg, note_hovered, palette);
+    }
     put_session_icons(buffer, rect, &row.agent_icons, bg, palette.overlay0);
+}
+
+/// Quiet `↳` marker drawn before the logos on a compact `Later` row that carries a note.
+pub(super) fn put_compact_note_marker(
+    buffer: &mut Buffer,
+    rect: Rect,
+    icons: &[AgentIcon],
+    bg: Color,
+    note_hovered: bool,
+    palette: &Palette,
+) {
+    let icon_w = session_icons_width(icons) as u16;
+    let reserve = if icon_w > 0 { icon_w + 2 } else { 3 };
+    if rect.width <= reserve + 5 {
+        return;
+    }
+    let x = rect.right().saturating_sub(reserve);
+    let fg = if note_hovered {
+        palette.text
+    } else {
+        palette.overlay0
+    };
+    put_text(buffer, x, rect.y, 1, "↳", Style::default().fg(fg).bg(bg));
 }
 
 /// Columns the logos take on a compact row, with their right margin.
@@ -1058,8 +1132,9 @@ pub(super) fn render_agent_row(
     row: &AgentRow,
     slot: Option<usize>,
     hovered: bool,
+    note_hovered: bool,
     config: &ClientShellConfig,
-) {
+) -> Option<Rect> {
     use crate::api::schema::AgentStatus;
     let palette = &config.palette;
     let row_bg = if row.focused {
@@ -1189,6 +1264,281 @@ pub(super) fn render_agent_row(
             }
         }
     }
+
+    let (subtitle, is_manual_note) = row.subtitle()?;
+    let note_offset = rows.len() as u16;
+    if note_offset >= rect.height {
+        return None;
+    }
+    let note_rect = Rect::new(rect.x, rect.y.saturating_add(note_offset), rect.width, 1);
+    let note_bg = if row.focused {
+        Some(palette.active_row_bg)
+    } else if note_hovered {
+        Some(Color::Rgb(20, 20, 24))
+    } else if hovered {
+        Some(Color::Rgb(14, 14, 16))
+    } else {
+        None
+    };
+    let note_row_style = match note_bg {
+        Some(bg) => Style::default().bg(bg),
+        None => Style::default(),
+    };
+    let rail_span = if config.agent_first_sidebar {
+        if row.status == AgentStatus::Blocked {
+            Span::styled("▎ ", status_style)
+        } else if row.focused {
+            Span::styled("▎ ", Style::default().fg(palette.accent))
+        } else {
+            Span::raw("  ")
+        }
+    } else {
+        Span::raw("  ")
+    };
+    let (marker, marker_style, text_style) = if is_manual_note {
+        let m_style = if note_hovered {
+            Style::default().fg(palette.text)
+        } else {
+            Style::default().fg(palette.subtext0)
+        };
+        let t_style = if note_hovered {
+            Style::default()
+                .fg(palette.text)
+                .add_modifier(Modifier::ITALIC)
+        } else {
+            Style::default()
+                .fg(palette.subtext0)
+                .add_modifier(Modifier::ITALIC)
+        };
+        ("↳ ", m_style, t_style)
+    } else {
+        let m_style = if note_hovered {
+            Style::default().fg(palette.text)
+        } else {
+            Style::default().fg(palette.overlay0)
+        };
+        let t_style = if note_hovered {
+            Style::default().fg(palette.text)
+        } else {
+            Style::default().fg(palette.overlay0)
+        };
+        ("› ", m_style, t_style)
+    };
+    let text_budget = (rect.width as usize).saturating_sub(6);
+    let preview = truncate_chars(subtitle, text_budget);
+    let spans = vec![
+        rail_span,
+        Span::styled(marker, marker_style),
+        Span::styled(preview, text_style),
+    ];
+    Paragraph::new(Line::from(spans))
+        .style(note_row_style)
+        .render(note_rect, buffer);
+    Some(note_rect)
+}
+
+/// Floating card beside the sidebar showing the full wrapped text of a hovered
+/// session note or live auto-focus status. Falls back below/above on narrow terminals.
+pub(super) fn render_note_tooltip(
+    buffer: &mut Buffer,
+    sidebar_area: Rect,
+    anchor_rect: Rect,
+    label: &str,
+    note: &str,
+    palette: &Palette,
+) -> Option<Rect> {
+    let note = note.trim();
+    let screen = buffer.area;
+    if note.is_empty() || screen.width < 12 || screen.height < 3 {
+        return None;
+    }
+
+    let right_edge = sidebar_area.right().max(anchor_rect.right());
+    let avail_right = screen.right().saturating_sub(right_edge);
+    let place_right = avail_right >= 12;
+    let (box_x, max_box_w) = if avail_right >= 18 {
+        let x = right_edge.saturating_add(1);
+        (x, screen.right().saturating_sub(x).saturating_sub(1))
+    } else if place_right {
+        (right_edge, avail_right)
+    } else {
+        (screen.x.saturating_add(1), screen.width.saturating_sub(2))
+    };
+
+    let max_text_w = usize::from(max_box_w.saturating_sub(4)).min(52);
+    if max_text_w < 4 {
+        return None;
+    }
+    let min_text_w = 12.min(max_text_w);
+    let target_text_w = display_width(note).clamp(min_text_w, max_text_w);
+    let mut lines = wrap_note_lines(note, target_text_w);
+    if lines.is_empty() {
+        return None;
+    }
+
+    let max_lines = usize::from(screen.height.saturating_sub(2)).clamp(1, 16);
+    if lines.len() > max_lines {
+        lines.truncate(max_lines);
+        if let Some(last) = lines.last_mut() {
+            let truncated = truncate_chars(last, target_text_w.saturating_sub(1));
+            *last = if truncated.ends_with('…') {
+                truncated
+            } else {
+                format!("{truncated}…")
+            };
+        }
+    }
+
+    let content_w = lines
+        .iter()
+        .map(|line| display_width(line))
+        .max()
+        .unwrap_or(0)
+        .max(8);
+    let box_w = (content_w as u16).saturating_add(4).min(max_box_w);
+    let box_h = (lines.len() as u16).saturating_add(2).min(screen.height);
+
+    let box_y = if place_right {
+        let max_y = screen.bottom().saturating_sub(box_h);
+        anchor_rect.y.saturating_sub(1).clamp(screen.y, max_y)
+    } else if anchor_rect.bottom().saturating_add(box_h) <= screen.bottom() {
+        anchor_rect.bottom()
+    } else {
+        anchor_rect.y.saturating_sub(box_h).max(screen.y)
+    };
+
+    let rect = Rect::new(box_x, box_y, box_w, box_h).intersection(screen);
+    if rect.width < 4 || rect.height < 3 {
+        return None;
+    }
+
+    let bg = Style::default()
+        .bg(palette.panel_bg)
+        .remove_modifier(Modifier::DIM);
+    let border = Style::default()
+        .fg(palette.accent)
+        .bg(palette.panel_bg)
+        .remove_modifier(Modifier::DIM);
+    for y in rect.top()..rect.bottom() {
+        for x in rect.left()..rect.right() {
+            if let Some(cell) = buffer.cell_mut((x, y)) {
+                cell.set_symbol(" ").set_style(bg);
+            }
+        }
+    }
+    for x in rect.left()..rect.right() {
+        let top_sym = if x == rect.left() {
+            "┌"
+        } else if x + 1 == rect.right() {
+            "┐"
+        } else {
+            "─"
+        };
+        let bot_sym = if x == rect.left() {
+            "└"
+        } else if x + 1 == rect.right() {
+            "┘"
+        } else {
+            "─"
+        };
+        if let Some(cell) = buffer.cell_mut((x, rect.top())) {
+            cell.set_symbol(top_sym).set_style(border);
+        }
+        if let Some(cell) = buffer.cell_mut((x, rect.bottom() - 1)) {
+            cell.set_symbol(bot_sym).set_style(border);
+        }
+    }
+    for y in rect.top() + 1..rect.bottom() - 1 {
+        if let Some(cell) = buffer.cell_mut((rect.left(), y)) {
+            cell.set_symbol("│").set_style(border);
+        }
+        if let Some(cell) = buffer.cell_mut((rect.right() - 1, y)) {
+            cell.set_symbol("│").set_style(border);
+        }
+    }
+    if rect.width >= 10 {
+        put_text(
+            buffer,
+            rect.x + 2,
+            rect.y,
+            rect.width.saturating_sub(4),
+            label,
+            Style::default()
+                .fg(palette.overlay0)
+                .bg(palette.panel_bg)
+                .remove_modifier(Modifier::DIM),
+        );
+    }
+
+    let text_style = Style::default()
+        .fg(palette.text)
+        .bg(palette.panel_bg)
+        .remove_modifier(Modifier::DIM);
+    let inner_w = rect.width.saturating_sub(4);
+    for (idx, line) in lines
+        .iter()
+        .take(usize::from(rect.height.saturating_sub(2)))
+        .enumerate()
+    {
+        let line_rect = Rect::new(rect.x + 2, rect.y + 1 + idx as u16, inner_w, 1);
+        Paragraph::new(Line::from(Span::styled(line.as_str(), text_style)))
+            .render(line_rect, buffer);
+    }
+    Some(rect)
+}
+
+fn wrap_note_lines(text: &str, max_width: usize) -> Vec<String> {
+    let max_width = max_width.max(1);
+    let mut lines = Vec::new();
+    let mut current = String::new();
+    let mut current_w = 0usize;
+
+    for word in text.split_whitespace() {
+        let word_w = display_width(word);
+        if current.is_empty() {
+            if word_w <= max_width {
+                current.push_str(word);
+                current_w = word_w;
+            } else {
+                push_broken_word(word, max_width, &mut lines, &mut current, &mut current_w);
+            }
+        } else if current_w + 1 + word_w <= max_width {
+            current.push(' ');
+            current.push_str(word);
+            current_w += 1 + word_w;
+        } else {
+            lines.push(std::mem::take(&mut current));
+            current_w = 0;
+            if word_w <= max_width {
+                current.push_str(word);
+                current_w = word_w;
+            } else {
+                push_broken_word(word, max_width, &mut lines, &mut current, &mut current_w);
+            }
+        }
+    }
+    if !current.is_empty() {
+        lines.push(current);
+    }
+    lines
+}
+
+fn push_broken_word(
+    word: &str,
+    max_width: usize,
+    lines: &mut Vec<String>,
+    current: &mut String,
+    current_w: &mut usize,
+) {
+    for ch in word.chars() {
+        let cw = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
+        if *current_w > 0 && *current_w + cw > max_width {
+            lines.push(std::mem::take(current));
+            *current_w = 0;
+        }
+        current.push(ch);
+        *current_w += cw;
+    }
 }
 
 fn truncate_chars(text: &str, max_width: usize) -> String {
@@ -1266,6 +1616,8 @@ mod status_tests {
                 compact_title: "Build pipeline".into(),
                 agent_icons: Vec::new(),
                 icon_label: None,
+                note: None,
+                auto_focus: None,
                 rows: vec![
                     vec![crate::ui::ResolvedToken {
                         kind: crate::ui::ResolvedTokenKind::Custom("Build pipeline".into()),
@@ -1280,7 +1632,7 @@ mod status_tests {
             for width in [28, 40, 48] {
                 let area = Rect::new(0, 0, width, 2);
                 let mut buffer = Buffer::empty(area);
-                render_agent_row(&mut buffer, area, &row, None, false, &config);
+                render_agent_row(&mut buffer, area, &row, None, false, false, &config);
                 let text: String = buffer.content.iter().map(|cell| cell.symbol()).collect();
                 assert!(text.contains(label));
                 let cell = &buffer[(4, 1)];
@@ -1317,6 +1669,8 @@ mod status_tests {
                 account_tag: Some(("²".into(), Color::Rgb(212, 169, 95))),
             }],
             icon_label: Some("◆ opus²".into()),
+            note: None,
+            auto_focus: None,
             rows: vec![
                 vec![crate::ui::ResolvedToken {
                     kind: crate::ui::ResolvedTokenKind::Custom("Refactor auth".into()),
@@ -1330,7 +1684,7 @@ mod status_tests {
         };
         let area = Rect::new(0, 0, 40, 2);
         let mut buffer = Buffer::empty(area);
-        render_agent_row(&mut buffer, area, &row, Some(3), false, &config);
+        render_agent_row(&mut buffer, area, &row, Some(3), false, false, &config);
         let line0: String = (0..40).map(|x| buffer[(x, 0)].symbol()).collect();
         assert!(line0.contains("\u{e712} 4m"), "expected remote glyph + age in {line0:?}");
         assert_eq!(buffer[(2, 1)].symbol(), "3");
@@ -1339,5 +1693,101 @@ mod status_tests {
             .find(|&x| buffer[(x, 1)].symbol() == "²")
             .expect("account tag '²' rendered");
         assert_eq!(buffer[(tag_x, 1)].fg, Color::Rgb(212, 169, 95));
+    }
+
+    #[test]
+    fn note_line_renders_under_header_truncates_and_tracks_rect() {
+        let mut config = ClientShellConfig::from_config(&Config::default());
+        config.agent_first_sidebar = true;
+        let long_note = "Reviewed the migration; double-check rollback path before shipping";
+        let row = AgentRow {
+            pane_id: "p1".into(),
+            triage_key: "k1".into(),
+            background: false,
+            seen: true,
+            status: AgentStatus::Idle,
+            focused: true,
+            lane: AgentLane::Now,
+            manual_status: None,
+            age: None,
+            remote_glyph: None,
+            compact_title: "DB migration".into(),
+            agent_icons: Vec::new(),
+            icon_label: None,
+            note: Some(long_note.into()),
+            auto_focus: Some("Running DB migration check".into()),
+            rows: vec![
+                vec![crate::ui::ResolvedToken {
+                    kind: crate::ui::ResolvedTokenKind::Custom("DB migration".into()),
+                    style: Default::default(),
+                }],
+                vec![crate::ui::ResolvedToken {
+                    kind: crate::ui::ResolvedTokenKind::StateText("seen".into()),
+                    style: Default::default(),
+                }],
+            ],
+        };
+        assert_eq!(row.display_height(), 3);
+        let area = Rect::new(0, 0, 34, 3);
+        let mut buffer = Buffer::empty(area);
+        let note_rect = render_agent_row(&mut buffer, area, &row, Some(1), false, false, &config)
+            .expect("note line rect");
+        assert_eq!(note_rect, Rect::new(0, 2, 34, 1));
+        assert_eq!(buffer[(0, 2)].symbol(), "▎");
+        assert_eq!(buffer[(2, 2)].symbol(), "↳");
+        let line2: String = (0..34).map(|x| buffer[(x, 2)].symbol()).collect();
+        assert!(line2.contains("Reviewed"), "note text missing: {line2:?}");
+        assert!(line2.contains('…'), "long note should truncate: {line2:?}");
+        assert!(buffer[(4, 2)].modifier.contains(Modifier::ITALIC));
+        assert_eq!(buffer[(4, 2)].fg, config.palette.subtext0);
+
+        // Hovering the note line brightens the glyph and note text.
+        let mut hover_buf = Buffer::empty(area);
+        render_agent_row(&mut hover_buf, area, &row, Some(1), true, true, &config);
+        assert_eq!(hover_buf[(2, 2)].fg, config.palette.text);
+        assert_eq!(hover_buf[(4, 2)].fg, config.palette.text);
+    }
+
+    #[test]
+    fn note_tooltip_wraps_long_text_and_respects_screen_bounds() {
+        let palette = Palette::catppuccin();
+        let note = "Reviewed PR #412 — double-check tax rounding on negative items https://example.com/very/long/unbroken/path/for/wrapping";
+        let screen = Rect::new(0, 0, 100, 24);
+        let mut buffer = Buffer::empty(screen);
+        let sidebar = Rect::new(0, 0, 40, 24);
+        let anchor = Rect::new(0, 8, 39, 1);
+
+        let card = render_note_tooltip(&mut buffer, sidebar, anchor, " note ", note, &palette)
+            .expect("tooltip rect");
+        assert!(card.x >= sidebar.right(), "card should sit beside sidebar");
+        assert!(card.right() <= screen.right());
+        assert!(card.bottom() <= screen.bottom());
+        let buffer_ref = &buffer;
+        let card_text: String = (card.top()..card.bottom())
+            .flat_map(|y| (card.left()..card.right()).map(move |x| buffer_ref[(x, y)].symbol()))
+            .collect();
+        assert!(card_text.contains("note"), "{card_text:?}");
+        assert!(card_text.contains("tax rounding"), "{card_text:?}");
+        assert!(card_text.contains("negative items"), "{card_text:?}");
+        assert!(
+            card_text.contains("unbroken/path/for/wrap"),
+            "{card_text:?}"
+        );
+        assert!(card_text.contains("ping"), "{card_text:?}");
+
+        // Narrow terminal fallback stacks below/above without panicking.
+        let narrow = Rect::new(0, 0, 30, 12);
+        let mut narrow_buf = Buffer::empty(narrow);
+        let narrow_card = render_note_tooltip(
+            &mut narrow_buf,
+            Rect::new(0, 0, 26, 12),
+            Rect::new(0, 3, 25, 1),
+            " note ",
+            note,
+            &palette,
+        )
+        .expect("narrow tooltip");
+        assert!(narrow_card.right() <= narrow.right());
+        assert!(narrow_card.bottom() <= narrow.bottom());
     }
 }

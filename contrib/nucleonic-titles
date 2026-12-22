@@ -1,11 +1,17 @@
 #!/usr/bin/env python3
-"""Metadata & model-badge publisher for Nucleonic's agent-first sidebar.
+"""Metadata, model-badge, and live focus publisher for Nucleonic's agent-first sidebar.
 
 Polls `herdr api snapshot` and publishes pane metadata tokens via
 `pane report-metadata`:
   - `agent_icon`:    provider glyph (crisp Unicode by default, or PUA with NUCLEONIC_CUSTOM_ICONS=1)
   - `model`:         short public model label (e.g. "opus", "sonnet", "gpt-5.4", "gemini-2.5")
   - `session_title`: short 2-4 word task title from `nucleonic-name` (respects right-click Rename/Re-title)
+  - `session_focus`: concise live 1-line status of what the session was asked to do and is
+                     focusing on right now (shown under the header; manual notes override it)
+
+Privacy:
+  - Runs 100% locally by default using a fast mtime-cached transcript extractor.
+  - Opt-in concise LLM refinement runs only when `NUCLEONIC_NAME_LLM=1`.
 
 Run once with `--once` or continuously as a background daemon (default).
 """
@@ -14,6 +20,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -28,6 +35,8 @@ CACHE_PATH = Path(
 SOURCE_ID = "nucleonic-titles"
 TTL_MS = 30_000
 REFRESH_S = 10.0
+TAIL_BYTES = 96 * 1024
+MAX_FOCUS_LEN = 78
 
 
 def safe_float(value: Any, default: float) -> float:
@@ -37,7 +46,7 @@ def safe_float(value: Any, default: float) -> float:
         return default
 
 
-POLL_SECONDS = max(2.0, safe_float(os.environ.get("NUCLEONIC_TITLES_POLL", "4.0"), 4.0))
+POLL_SECONDS = max(2.0, safe_float(os.environ.get("NUCLEONIC_TITLES_POLL", "3.0"), 3.0))
 NAME_REFRESH_SECONDS = max(
     15.0, safe_float(os.environ.get("NUCLEONIC_NAME_REFRESH", "30.0"), 30.0)
 )
@@ -64,6 +73,43 @@ CUSTOM_PUA_GLYPHS = {
     "opencode": "\U000f5004",
     "cursor": "▸",
 }
+
+NOISE_PREFIXES = (
+    "/",
+    "!",
+    "<task-notification",
+    "<system-reminder",
+    "<command-name",
+    "<command-message",
+    "<local-command",
+    "<ide_",
+    "<environment_context",
+    "<instructions",
+    "<permissions instructions",
+    "<collaboration_mode",
+    "<turn_aborted",
+    "# agents.md",
+)
+SHORT_ACK_RE = re.compile(
+    r"^(yes|yep|yeah|ok|okay|sure|nice|cool|great|thanks|thank you|"
+    r"go ahead|keep going|continue|looks good|lgtm|sounds good|do it|"
+    r"yes please.*|please do.*|all good|done)[\s.!?,]*$",
+    re.IGNORECASE,
+)
+FILLER_LEAD_RE = re.compile(
+    r"^(?:hey|hi|hello|actually|ok|okay|so|alright|well|please|can you|could you|"
+    r"would you|i want you to|i want to|i need you to|i need to|let's|lets|"
+    r"i've just reali[sz]ed that|i'm thinking(?: that)?|it would be good to)\b[\s,:-]*",
+    re.IGNORECASE,
+)
+ASSISTANT_PREAMBLE_RE = re.compile(
+    r"^(?:sure|certainly|of course|got it|understood|great|okay|ok|alright|"
+    r"i'll|i will|let me|happy to|sounds good)[\s,!.:-]*$",
+    re.IGNORECASE,
+)
+
+_transcript_paths: dict[tuple[str, str], Path] = {}
+_focus_cache: dict[tuple[str, str], tuple[tuple[int, int, str], str]] = {}
 
 
 def use_custom_icons() -> bool:
@@ -121,6 +167,360 @@ def name_bin() -> str | None:
     if local.is_file() and os.access(local, os.X_OK):
         return str(local)
     return shutil.which("nucleonic-name")
+
+
+def _clean_text(raw: str) -> str:
+    text = raw or ""
+    m = re.search(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", text, flags=re.S)
+    if m:
+        text = m.group(1)
+    text = re.sub(r"<[a-zA-Z][\w-]*\b[^>]*>.*?</[a-zA-Z][\w-]*>", " ", text, flags=re.S)
+    text = re.sub(r"</?[a-zA-Z][\w-]*\b[^>]*>", " ", text)
+    text = re.sub(r"```.*?```", " ", text, flags=re.S)
+    text = re.sub(r"`([^`]+)`", r"\1", text)
+    text = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text)
+    text = re.sub(r"https?://\S+", " ", text)
+    text = re.sub(r"[*_#]+", "", text)
+    return " ".join(text.split()).strip()
+
+
+def _trim_focus(text: str, limit: int = MAX_FOCUS_LEN) -> str:
+    text = " ".join((text or "").split()).strip(" .,-—:;·")
+    if len(text) <= limit:
+        return text
+    cut = text[: limit - 1].rsplit(" ", 1)[0].rstrip(" ,;:-—")
+    if len(cut) < limit // 2:
+        cut = text[: limit - 1].rstrip()
+    return cut + "…"
+
+
+def _distill_request(text: str) -> str:
+    cleaned = _clean_text(text)
+    for _ in range(4):
+        nxt = FILLER_LEAD_RE.sub("", cleaned).strip()
+        if nxt == cleaned:
+            break
+        cleaned = nxt
+    if not cleaned:
+        return ""
+    first_sent = re.split(r"(?<=[.!?])\s+", cleaned, maxsplit=1)[0]
+    chosen = first_sent if len(first_sent) >= 18 else cleaned
+    chosen = chosen.strip()
+    if chosen and chosen[0].islower():
+        chosen = chosen[0].upper() + chosen[1:]
+    return _trim_focus(chosen, 64)
+
+
+def _distill_reply(text: str, prefer_question: bool = False) -> str:
+    lines = [
+        _clean_text(ln.lstrip("-•*0123456789.) "))
+        for ln in (text or "").splitlines()
+    ]
+    lines = [ln for ln in lines if len(ln) >= 12 and not ASSISTANT_PREAMBLE_RE.match(ln)]
+    if not lines:
+        return ""
+    if prefer_question:
+        for ln in reversed(lines):
+            if "?" in ln:
+                for sent in reversed(re.split(r"(?<=[.!?])\s+", ln)):
+                    if "?" in sent and len(sent) >= 10:
+                        return _trim_focus(sent, 72)
+    return _trim_focus(lines[0], 72)
+
+
+def _compact_cmd(cmd: str) -> str:
+    cmd = " ".join((cmd or "").split()).strip()
+    if not cmd:
+        return "command"
+    # Skip leading `cd <dir> &&` / `export ... &&` wrappers to surface the actual command.
+    while True:
+        m = re.match(r"^(?:cd|export|set)\s+[^&;]+?(?:&&|;)\s*(.*)$", cmd)
+        if m and m.group(1):
+            cmd = m.group(1).strip()
+        else:
+            break
+    for sep in (" && ", "; ", " | "):
+        if sep in cmd:
+            cmd = cmd.split(sep, 1)[0].strip()
+    parts = cmd.split()
+    if parts and parts[0] in ("env", "npx", "pnpm", "uv", "mise"):
+        return " ".join(parts[:3])[:36]
+    return " ".join(parts[:2])[:32]
+
+
+def _summarize_tool(name: str, inp: dict[str, Any]) -> str:
+    low = (name or "").lower()
+    if low in ("edit", "write", "multiedit", "edit_file", "write_file"):
+        path = str(inp.get("file_path") or inp.get("Path") or inp.get("path") or "")
+        base = Path(path).name if path else ""
+        return f"Editing {base}" if base else "Editing file"
+    if low in ("read", "read_file"):
+        path = str(inp.get("file_path") or inp.get("Path") or inp.get("path") or "")
+        base = Path(path).name if path else ""
+        return f"Reading {base}" if base else "Reading file"
+    if low in ("grep", "glob", "grep_search", "find_by_name"):
+        pat = str(inp.get("pattern") or inp.get("Query") or "")[:24]
+        return f"Searching {pat}" if pat else "Searching codebase"
+    if low in ("bash", "run_command", "exec_command", "shell"):
+        desc = str(inp.get("description") or inp.get("toolSummary") or "").strip()
+        if desc:
+            return _trim_focus(desc, 48)
+        cmd = str(inp.get("command") or inp.get("CommandLine") or inp.get("cmd") or "")
+        return f"Running {_compact_cmd(cmd)}"
+    if low == "apply_patch":
+        patch = str(inp.get("input") or inp.get("patch") or "")
+        m = re.search(r"\*\*\* (?:Update|Add|Delete) File:\s*(\S+)", patch)
+        base = Path(m.group(1)).name if m else ""
+        return f"Editing {base}" if base else "Applying patch"
+    if low in ("agent", "task", "invoke_subagent"):
+        desc = str(inp.get("description") or inp.get("Role") or "").strip()
+        return _trim_focus(desc, 44) if desc else "Running subagent"
+    if low in ("websearch", "search_web", "webfetch"):
+        q = str(inp.get("query") or inp.get("url") or "")[:28]
+        return f"Searching {q}" if q else "Web lookup"
+    if low.startswith("mcp__"):
+        short = low.split("__")[-1].replace("_", " ")
+        return _trim_focus(short.capitalize(), 36)
+    return ""
+
+
+def _find_transcript(session_id: str, kind: str) -> Path | None:
+    key = (kind, session_id)
+    cached = _transcript_paths.get(key)
+    if cached and cached.is_file():
+        return cached
+    home = Path.home()
+    found: Path | None = None
+    if kind == "claude":
+        for root in (home / ".claude/projects", home / ".claude-2/projects"):
+            if root.is_dir():
+                found = next(root.glob(f"*/{session_id}.jsonl"), None)
+                if found:
+                    break
+    elif kind == "codex":
+        sessions_dir = home / ".codex/sessions"
+        if sessions_dir.is_dir():
+            for day in sorted(sessions_dir.glob("*/*/*"), reverse=True)[:14]:
+                found = next(day.glob(f"*{session_id}.jsonl"), None)
+                if found:
+                    break
+    elif kind in ("agy", "antigravity", "antigravity-cli"):
+        cand = home / ".gemini/antigravity-cli/brain" / session_id / ".system_generated/logs/transcript.jsonl"
+        if cand.is_file():
+            found = cand
+    if found:
+        _transcript_paths[key] = found
+    return found
+
+
+def _tail_records(path: Path) -> list[dict[str, Any]]:
+    records: list[dict[str, Any]] = []
+    try:
+        with path.open("rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            size = fh.tell()
+            start = max(0, size - TAIL_BYTES)
+            fh.seek(start)
+            raw = fh.read().decode("utf-8", errors="ignore")
+        lines = raw.splitlines()
+        if start > 0 and lines:
+            lines = lines[1:]
+        for line in lines:
+            try:
+                rec = json.loads(line)
+                if isinstance(rec, dict):
+                    records.append(rec)
+            except ValueError:
+                continue
+    except OSError:
+        return []
+    return records
+
+
+def extract_live_focus(session_id: str, kind: str, status: str) -> str:
+    """Build a concise live 1-line focus string from the session transcript tail."""
+    path = _find_transcript(session_id, kind)
+    if not path:
+        return ""
+    try:
+        st = path.stat()
+    except OSError:
+        return ""
+    sig = (st.st_mtime_ns, st.st_size, status)
+    key = (kind, session_id)
+    cached = _focus_cache.get(key)
+    if cached and cached[0] == sig:
+        return cached[1]
+
+    records = _tail_records(path)
+    last_user = ""
+    prev_user = ""
+    live_step = ""
+    live_tool = ""
+    last_reply = ""
+
+    def record_user(raw_text: str) -> None:
+        nonlocal last_user, prev_user, live_tool
+        cleaned = _clean_text(raw_text)
+        if not cleaned or any(cleaned.lower().startswith(p) for p in NOISE_PREFIXES):
+            return
+        if SHORT_ACK_RE.match(cleaned) and last_user:
+            return
+        if len(cleaned) >= 8:
+            prev_user = last_user
+            last_user = cleaned
+            live_tool = ""
+
+    for rec in records:
+        rtype = rec.get("type")
+        if kind == "claude":
+            if rec.get("isSidechain"):
+                continue
+            if rtype == "last-prompt" and not last_user:
+                record_user(str(rec.get("lastPrompt") or ""))
+            elif rtype == "user":
+                msg = rec.get("message") if isinstance(rec.get("message"), dict) else {}
+                content = msg.get("content")
+                if isinstance(content, str):
+                    record_user(content)
+                elif isinstance(content, list):
+                    text_parts = [
+                        str(b.get("text") or "")
+                        for b in content
+                        if isinstance(b, dict) and b.get("type") == "text"
+                    ]
+                    if text_parts:
+                        record_user(" ".join(text_parts))
+            elif rtype == "assistant":
+                msg = rec.get("message") if isinstance(rec.get("message"), dict) else {}
+                content = msg.get("content")
+                if isinstance(content, list):
+                    for block in content:
+                        if not isinstance(block, dict):
+                            continue
+                        btype = block.get("type")
+                        if btype == "tool_use":
+                            tname = str(block.get("name") or "")
+                            tinp = block.get("input") if isinstance(block.get("input"), dict) else {}
+                            if tname == "TodoWrite":
+                                for item in tinp.get("todos") or []:
+                                    if isinstance(item, dict) and item.get("status") == "in_progress":
+                                        live_step = _trim_focus(
+                                            str(item.get("activeForm") or item.get("content") or ""),
+                                            56,
+                                        )
+                            else:
+                                summary = _summarize_tool(tname, tinp)
+                                if summary:
+                                    live_tool = summary
+                        elif btype == "text":
+                            txt = str(block.get("text") or "").strip()
+                            if txt:
+                                last_reply = txt
+        elif kind == "codex":
+            payload = rec.get("payload") if isinstance(rec.get("payload"), dict) else {}
+            ptype = payload.get("type")
+            if rtype == "response_item" and ptype == "message":
+                role = payload.get("role")
+                content = payload.get("content")
+                if isinstance(content, list):
+                    txt = " ".join(
+                        str(b.get("text") or "")
+                        for b in content
+                        if isinstance(b, dict) and b.get("text")
+                    )
+                else:
+                    txt = str(content or "")
+                if role == "user":
+                    record_user(txt)
+                elif role == "assistant" and txt.strip():
+                    last_reply = txt
+            elif rtype == "response_item" and ptype in ("function_call", "custom_tool_call"):
+                tname = str(payload.get("name") or "")
+                raw_args = payload.get("arguments") or payload.get("input") or {}
+                if isinstance(raw_args, str):
+                    try:
+                        args = json.loads(raw_args)
+                        if not isinstance(args, dict):
+                            args = {"input": raw_args}
+                    except ValueError:
+                        args = {"input": raw_args}
+                elif isinstance(raw_args, dict):
+                    args = raw_args
+                else:
+                    args = {}
+                if tname == "update_plan":
+                    for item in args.get("plan") or []:
+                        if isinstance(item, dict) and item.get("status") == "in_progress":
+                            live_step = _trim_focus(str(item.get("step") or ""), 56)
+                else:
+                    summary = _summarize_tool(tname, args)
+                    if summary:
+                        live_tool = summary
+        elif kind in ("agy", "antigravity", "antigravity-cli"):
+            if rtype == "USER_INPUT":
+                record_user(str(rec.get("content") or ""))
+            elif rtype == "PLANNER_RESPONSE":
+                for tc in rec.get("tool_calls") or []:
+                    if not isinstance(tc, dict):
+                        continue
+                    tname = str(tc.get("name") or "")
+                    targs = tc.get("args") or tc.get("arguments") or {}
+                    if isinstance(targs, str):
+                        try:
+                            targs = json.loads(targs)
+                        except ValueError:
+                            targs = {}
+                    if not isinstance(targs, dict):
+                        targs = {}
+                    if tname == "update_steps":
+                        for st_item in targs.get("steps") or []:
+                            if isinstance(st_item, dict) and st_item.get("status") == "in_progress":
+                                live_step = _trim_focus(str(st_item.get("title") or ""), 56)
+                    else:
+                        summary = _summarize_tool(tname, targs)
+                        if summary:
+                            live_tool = summary
+                txt = str(rec.get("content") or "").strip()
+                if txt:
+                    last_reply = txt
+
+    req = _distill_request(last_user or prev_user)
+    focus = ""
+    if status == "blocked":
+        question = _distill_reply(last_reply, prefer_question=True)
+        if "?" in question:
+            focus = question
+        elif live_tool:
+            focus = _trim_focus(f"Approve: {live_tool}")
+        elif req:
+            focus = _trim_focus(f"Needs input · {req}")
+    elif status == "working":
+        if live_step:
+            if (
+                live_tool
+                and len(live_step) <= 36
+                and len(live_tool) <= 28
+                and not live_tool.endswith("…")
+                and live_tool.lower() not in live_step.lower()
+            ):
+                focus = _trim_focus(f"{live_step} · {live_tool}")
+            else:
+                focus = live_step
+        elif live_tool and req and len(live_tool) <= 28 and not live_tool.endswith("…"):
+            focus = _trim_focus(f"{live_tool} · {req}")
+        elif live_tool:
+            focus = live_tool
+        elif req:
+            focus = req
+    else:
+        # Done / idle: show the distilled last request (or outcome when reply is clearer).
+        reply_line = _distill_reply(last_reply, prefer_question=False)
+        focus = req or reply_line
+
+    focus = _trim_focus(focus, MAX_FOCUS_LEN)
+    _focus_cache[key] = (sig, focus)
+    return focus
 
 
 def fetch_snapshot() -> dict[str, Any] | None:
@@ -202,6 +602,7 @@ def sync_once(
         live_panes.add(pane_id)
 
         tokens = pane.get("tokens") if isinstance(pane.get("tokens"), dict) else {}
+        status = str(pane.get("agent_status") or "").strip().lower()
         agent_session = pane.get("agent_session")
         session_id = (
             str(agent_session.get("value") or "").strip()
@@ -253,6 +654,11 @@ def sync_once(
             title = sticky_titles[pane_id][1]
         if title:
             desired["session_title"] = title
+
+        if session_id:
+            focus = extract_live_focus(session_id, kind, status)
+            if focus:
+                desired["session_focus"] = focus
 
         prev = last_sent.get(pane_id)
         if not prev or prev[0] != desired or now - prev[1] >= REFRESH_S:

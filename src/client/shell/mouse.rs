@@ -1933,6 +1933,7 @@ impl ClientShellState {
                 let next = self.agent_scroll.saturating_sub(1);
                 if next != self.agent_scroll {
                     self.agent_scroll = next;
+                    self.hovered_agent_note = None;
                     outcome.repaint = true;
                 }
             }
@@ -1943,6 +1944,7 @@ impl ClientShellState {
                     .min(self.hits.agent_max_scroll);
                 if next != self.agent_scroll {
                     self.agent_scroll = next;
+                    self.hovered_agent_note = None;
                     outcome.repaint = true;
                 }
             }
@@ -2063,7 +2065,10 @@ impl ClientShellState {
                         .keybinds
                         .custom_commands
                         .iter()
-                        .find(|cmd| cmd.command.contains("herdr-telemetry"))
+                        .find(|cmd| {
+                            cmd.command.contains("herdr-telemetry")
+                                || cmd.command.contains("nucleonic-telemetry")
+                        })
                         .cloned()
                     {
                         self.record_binding(crate::input::KeybindMatch::Command(command), outcome);
@@ -2100,7 +2105,7 @@ impl ClientShellState {
                     return;
                 }
                 if super::contains(self.hits.new_workspace, point) {
-                    // "+ new shell" runs the same picker as Option+N (herdr-launch).
+                    // "+ new shell" runs the same picker as Option+N (herdr-launch / nucleonic-launch).
                     let picker = self
                         .config
                         .keybinds
@@ -2109,6 +2114,7 @@ impl ClientShellState {
                         .iter()
                         .find(|c| {
                             c.command.contains("herdr-launch")
+                                || c.command.contains("nucleonic-launch")
                                 || c.label.to_ascii_lowercase().contains("alt+n")
                         })
                         .cloned()
@@ -2393,6 +2399,16 @@ impl ClientShellState {
                     });
                 if self.hovered_agent != next_agent {
                     self.hovered_agent = next_agent;
+                    outcome.repaint = true;
+                }
+                let next_agent_note = self
+                    .hits
+                    .agent_note_rows
+                    .iter()
+                    .find(|(rect, _, _)| super::contains(*rect, point))
+                    .map(|(_, ep, pane)| (ep.clone(), pane.clone()));
+                if self.hovered_agent_note != next_agent_note {
+                    self.hovered_agent_note = next_agent_note;
                     outcome.repaint = true;
                 }
                 let next_machine = self

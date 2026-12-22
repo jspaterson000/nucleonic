@@ -50,6 +50,12 @@ if [ "$SKIP_BUILD" -eq 0 ]; then
     exit 1
   fi
   if [ -z "${ZIG:-}" ] && ! command -v zig >/dev/null 2>&1; then
+    if command -v mise >/dev/null 2>&1; then
+      ZIG="$(mise which zig 2>/dev/null || true)"
+      export ZIG
+    fi
+  fi
+  if [ -z "${ZIG:-}" ] && ! command -v zig >/dev/null 2>&1; then
     echo "zig (0.16+) is required to compile vendored libghostty-vt (set ZIG or install zig)." >&2
     exit 1
   fi
@@ -76,6 +82,15 @@ done
 
 echo "Installed binary:  $LIB_DIR/herdr"
 echo "Installed helpers: $BIN_DIR/nucleonic-{usage,titles,name,telemetry,launch,metrics}"
+
+case ":$PATH:" in
+  *":$BIN_DIR:"*) ;;
+  *)
+    echo ""
+    echo "Note: $BIN_DIR is not on your PATH yet. Add this to your ~/.zshrc or ~/.bashrc:"
+    echo "  export PATH=\"$BIN_DIR:\$PATH\""
+    ;;
+esac
 
 if [ "$SKIP_SETUP" -eq 0 ] && [ -t 0 ] && [ -t 1 ]; then
   exec "$LIB_DIR/herdr" setup

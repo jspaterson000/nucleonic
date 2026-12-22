@@ -168,6 +168,7 @@ pub(super) fn render_expanded(
     config: &ClientShellConfig,
     triage: &TriageState,
     hovered_agent: Option<&(ClientEndpointId, String)>,
+    hovered_agent_note: Option<&(ClientEndpointId, String)>,
     agent_scroll: &mut usize,
     hits: &mut ShellHitMap,
 ) {
@@ -196,18 +197,32 @@ pub(super) fn render_expanded(
         |buffer, rect, row, compact, slot, hits| {
             let hovered = hovered_agent
                 .is_some_and(|(ep, pane)| ep == &row.endpoint_id && pane == &row.agent.pane_id);
+            let note_hovered = hovered_agent_note
+                .is_some_and(|(ep, pane)| ep == &row.endpoint_id && pane == &row.agent.pane_id);
             if compact {
                 // Use compact later row rendering via agent_sidebar
-                render_compact_endpoint_row(buffer, rect, row, slot, hovered, config);
-            } else {
-                super::agent_sidebar::render_agent_row(
-                    buffer,
-                    rect,
-                    &row.agent,
-                    slot,
-                    hovered,
-                    config,
-                );
+                render_compact_endpoint_row(buffer, rect, row, slot, hovered, note_hovered, config);
+                if row.agent.note.is_some() {
+                    hits.agent_note_rows.push((
+                        rect,
+                        row.endpoint_id.clone(),
+                        row.agent.pane_id.clone(),
+                    ));
+                }
+            } else if let Some(note_rect) = super::agent_sidebar::render_agent_row(
+                buffer,
+                rect,
+                &row.agent,
+                slot,
+                hovered,
+                note_hovered,
+                config,
+            ) {
+                hits.agent_note_rows.push((
+                    note_rect,
+                    row.endpoint_id.clone(),
+                    row.agent.pane_id.clone(),
+                ));
             }
             if row.stale {
                 buffer.set_style(
@@ -229,6 +244,7 @@ fn render_compact_endpoint_row(
     row: &EndpointAgentRow,
     slot: Option<usize>,
     hovered: bool,
+    note_hovered: bool,
     config: &ClientShellConfig,
 ) {
     let palette = &config.palette;
@@ -266,7 +282,8 @@ fn render_compact_endpoint_row(
         Style::default().fg(dot_color).bg(bg),
     );
     let icon_w = super::agent_sidebar::session_icons_width(&row.agent.agent_icons).max(1) as u16;
-    let title_w = rect.width.saturating_sub(6 + icon_w);
+    let note_w = u16::from(row.agent.note.is_some()) * 2;
+    let title_w = rect.width.saturating_sub(6 + icon_w + note_w);
     let title_fg = if row.agent.focused {
         palette.text
     } else {
@@ -280,6 +297,16 @@ fn render_compact_endpoint_row(
         &row.agent.compact_title,
         Style::default().fg(title_fg).bg(bg),
     );
+    if row.agent.note.is_some() {
+        super::agent_sidebar::put_compact_note_marker(
+            buffer,
+            rect,
+            &row.agent.agent_icons,
+            bg,
+            note_hovered,
+            palette,
+        );
+    }
     super::agent_sidebar::put_session_icons(
         buffer,
         rect,

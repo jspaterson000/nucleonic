@@ -242,10 +242,18 @@ impl ClientShellState {
             }
             match event {
                 RawInputEvent::Key(key) => {
+                    if key.kind != crossterm::event::KeyEventKind::Release
+                        && self.hovered_agent_note.take().is_some()
+                    {
+                        outcome.repaint = true;
+                    }
                     let key = self.host_erase_key(key);
                     self.handle_key(key, &mut outcome)
                 }
                 RawInputEvent::Text(text) => {
+                    if self.hovered_agent_note.take().is_some() {
+                        outcome.repaint = true;
+                    }
                     let text = text.into_string();
                     if matches!(
                         self.overlay,
@@ -280,6 +288,9 @@ impl ClientShellState {
                     }
                 }
                 RawInputEvent::Paste(text) => {
+                    if self.hovered_agent_note.take().is_some() {
+                        outcome.repaint = true;
+                    }
                     if matches!(
                         self.overlay,
                         Some(
@@ -326,6 +337,9 @@ impl ClientShellState {
                 }
                 RawInputEvent::OuterFocusLost => {
                     outcome.repaint |= self.clear_link_hover();
+                    if self.hovered_agent_note.take().is_some() {
+                        outcome.repaint = true;
+                    }
                     self.outer_focused = Some(false);
                     self.release_input_leases(&mut outcome);
                     outcome

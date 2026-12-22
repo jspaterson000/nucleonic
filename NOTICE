@@ -7,7 +7,8 @@ originally licensed under the Apache License, Version 2.0 (see LICENSE).
 Summary of modifications from upstream Herdr v0.9.5:
 - Added an opt-in agent-first triage sidebar (`src/client/shell/triage.rs`,
   `agent_sidebar.rs`, `context_menu.rs`, `session_launcher.rs`, `aggregate_navigation.rs`,
-  Now / Next / Later lanes, split-tab session merging, status-first sorting, and
+  Now / Next / Later lanes, split-tab session merging, status-first sorting, live
+  `session_focus` subtitle with right-click session notes & hover cards, and
   streamlined context menu actions).
 - Added a client-local, provider-agnostic sidebar usage panel (`src/client/shell/usage.rs`)
   with a dynamic `accounts` JSON schema, 7-day pacing ticks, hover pacing telemetry,

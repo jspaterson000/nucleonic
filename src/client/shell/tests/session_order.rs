@@ -548,3 +548,393 @@ fn a_landed_worktree_is_offered_for_removal_only_while_the_session_is_quiet() {
     set(&mut state, "landed", AgentStatus::Working);
     assert!(!menu_offers_worktree_removal(&mut state));
 }
+
+#[test]
+fn right_click_add_note_renders_line_and_hover_shows_full_note_card() {
+    use crossterm::event::KeyCode;
+
+    let mut state = state_with_sessions(&["alpha", "beta"]);
+    let config: Config = toml::from_str(
+        r#"
+[ui.sidebar.agents]
+rows = [["state_icon", "$session_title"], ["state_text", "$agent_icon"]]
+"#,
+    )
+    .unwrap();
+    let mut shell = ClientShellConfig::from_config(&config);
+    shell.agent_first_sidebar = true;
+    shell.agent_panel_sort = crate::config::AgentPanelSortConfig::Priority;
+    state.config = shell;
+    state.sidebar_width = 36;
+    state.compose(110, 40).expect("initial frame");
+
+    let first_rect_before = state
+        .hits
+        .endpoint_agents
+        .iter()
+        .find(|(_, _, pid)| pid == "pane_s0")
+        .unwrap()
+        .0;
+    assert_eq!(first_rect_before.height, 2);
+    assert!(state.hits.agent_note_rows.is_empty());
+
+    // 1. Right-click session -> offers "Add note" (not Edit/Clear).
+    mouse(
+        &mut state,
+        MouseEventKind::Down(MouseButton::Right),
+        first_rect_before.x + 2,
+        first_rect_before.y,
+    );
+    let add_idx = match state.overlay.as_ref() {
+        Some(ClientShellOverlay::ContextMenu(menu)) => {
+            let items = menu.items();
+            assert!(!items
+                .iter()
+                .any(|item| item.action == ClientContextMenuAction::AgentClearNote));
+            items
+                .iter()
+                .position(|item| {
+                    item.label == "Add note" && item.action == ClientContextMenuAction::AgentNote
+                })
+                .expect("Add note menu item")
+        }
+        other => panic!("expected context menu, got {other:?}"),
+    };
+
+    // 2. Activate "Add note", type a long note that overflows the sidebar line, and save.
+    let mut out = ClientShellInput::default();
+    state.activate_context_menu_item(add_idx, &mut out);
+    assert!(matches!(
+        state.overlay,
+        Some(ClientShellOverlay::Rename(ClientRenameOverlay {
+            title: "add note",
+            target: ClientRenameTarget::SessionNote { ref pane_id, .. },
+            ..
+        })) if pane_id == "pane_s0"
+    ));
+
+    let full_note =
+        "Reviewed PR #412 carefully; wait for CI green then verify webhook retry counts on staging";
+    assert!(state.insert_overlay_text(full_note));
+    let save = state.handle_raw_events(vec![RawInputEvent::Key(crate::input::TerminalKey::new(
+        KeyCode::Enter,
+        KeyModifiers::NONE,
+    ))]);
+    assert!(state.overlay.is_none());
+    assert!(
+        save.actions.iter().any(|action| matches!(
+            action,
+            ClientShellAction::Endpoint { request, .. }
+                if matches!(
+                    &request.method,
+                    crate::api::schema::Method::PaneReportMetadata(params)
+                        if params.tokens.get("triage_note").and_then(|v| v.as_deref()) == Some(full_note)
+                )
+        )),
+        "expected triage_note metadata sync"
+    );
+
+    // 3. Sidebar now renders 3 rows for pane_s0: title, status, and 1-line truncated note.
+    let frame = state.compose(110, 40).expect("frame with note");
+    let first_rect_after = state
+        .hits
+        .endpoint_agents
+        .iter()
+        .find(|(_, _, pid)| pid == "pane_s0")
+        .unwrap()
+        .0;
+    assert_eq!(first_rect_after.height, 3);
+    let note_rect = state
+        .hits
+        .agent_note_rows
+        .iter()
+        .find(|(_, ep, pid)| *ep == ClientEndpointId::Local && pid == "pane_s0")
+        .expect("note line hit rect")
+        .0;
+    assert_eq!(note_rect.height, 1);
+    assert_eq!(note_rect.y, first_rect_after.y + 2);
+
+    let frame_text = |f: &FrameData| -> String {
+        f.cells
+            .chunks(f.width as usize)
+            .map(|row| row.iter().map(|c| c.symbol.as_str()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let sidebar_note_line: String = frame.cells[usize::from(note_rect.y) * usize::from(frame.width)
+        ..usize::from(note_rect.y) * usize::from(frame.width) + 36]
+        .iter()
+        .map(|c| c.symbol.as_str())
+        .collect();
+    assert!(
+        sidebar_note_line.contains("↳ Reviewed PR #412"),
+        "{sidebar_note_line:?}"
+    );
+    assert!(sidebar_note_line.contains('…'), "{sidebar_note_line:?}");
+    assert!(!frame_text(&frame).contains("counts on staging"));
+
+    // 4. Hovering the title line does NOT open the hover card.
+    mouse(
+        &mut state,
+        MouseEventKind::Moved,
+        first_rect_after.x + 4,
+        first_rect_after.y,
+    );
+    assert_eq!(state.hovered_agent_note, None);
+    let no_card = state.compose(110, 40).expect("frame without tooltip");
+    assert!(!frame_text(&no_card).contains("counts on staging"));
+
+    // 5. Hovering the note line opens the floating full-note card beside the sidebar.
+    mouse(
+        &mut state,
+        MouseEventKind::Moved,
+        note_rect.x + 4,
+        note_rect.y,
+    );
+    assert_eq!(
+        state.hovered_agent_note,
+        Some((ClientEndpointId::Local, "pane_s0".into()))
+    );
+    let hovered_frame = state.compose(110, 40).expect("frame with tooltip");
+    let full_text = frame_text(&hovered_frame);
+    assert!(full_text.contains("note"), "{full_text}");
+    assert!(full_text.contains("Reviewed PR #412"), "{full_text}");
+    assert!(full_text.contains("counts on staging"), "{full_text}");
+
+    // 5b. Live pane surface patches fall back while the note card is visible so
+    // streaming terminal output cannot overwrite the floating tooltip.
+    let current_surface = state.pane_surface.as_ref().unwrap().clone();
+    let patch_while_hovered = crate::protocol::PaneSurfacePatch {
+        boot_id: current_surface.boot_id.clone(),
+        projection_revision: current_surface.projection_revision,
+        base_surface_revision: current_surface.surface_revision,
+        surface_revision: current_surface.surface_revision + 1,
+        panes: current_surface.panes.clone(),
+        rows: vec![],
+        cursor: current_surface.frame.cursor.clone(),
+    };
+    assert!(matches!(
+        state.apply_pane_surface_patch(patch_while_hovered),
+        crate::client::shell::ClientPaneSurfacePatchOutcome::Applied(None)
+    ));
+
+    // 6. Moving the pointer away hides the tooltip.
+    mouse(&mut state, MouseEventKind::Moved, 70, 5);
+    assert_eq!(state.hovered_agent_note, None);
+    let cleared_hover = state.compose(110, 40).expect("frame after hover exit");
+    assert!(!frame_text(&cleared_hover).contains("counts on staging"));
+
+    // 7. OuterFocusLost and key presses also dismiss an active note hover card.
+    mouse(
+        &mut state,
+        MouseEventKind::Moved,
+        note_rect.x + 4,
+        note_rect.y,
+    );
+    assert!(state.hovered_agent_note.is_some());
+    state.handle_raw_events(vec![RawInputEvent::OuterFocusLost]);
+    assert_eq!(state.hovered_agent_note, None);
+
+    mouse(
+        &mut state,
+        MouseEventKind::Moved,
+        note_rect.x + 4,
+        note_rect.y,
+    );
+    assert!(state.hovered_agent_note.is_some());
+    state.handle_raw_events(vec![RawInputEvent::Key(crate::input::TerminalKey::new(
+        KeyCode::Char('a'),
+        KeyModifiers::NONE,
+    ))]);
+    assert_eq!(state.hovered_agent_note, None);
+
+    // 8. Right-click now offers "Edit note" and "Clear note"; clearing removes the line.
+    mouse(
+        &mut state,
+        MouseEventKind::Down(MouseButton::Right),
+        note_rect.x + 4,
+        note_rect.y,
+    );
+    let clear_idx = match state.overlay.as_ref() {
+        Some(ClientShellOverlay::ContextMenu(menu)) => {
+            let items = menu.items();
+            assert!(items.iter().any(|item| item.label == "Edit note"
+                && item.action == ClientContextMenuAction::AgentNote));
+            items
+                .iter()
+                .position(|item| {
+                    item.label == "Clear note"
+                        && item.action == ClientContextMenuAction::AgentClearNote
+                })
+                .expect("Clear note menu item")
+        }
+        other => panic!("expected context menu, got {other:?}"),
+    };
+    let mut clear_out = ClientShellInput::default();
+    state.activate_context_menu_item(clear_idx, &mut clear_out);
+    state.compose(110, 40).expect("frame after clear");
+    let first_rect_cleared = state
+        .hits
+        .endpoint_agents
+        .iter()
+        .find(|(_, _, pid)| pid == "pane_s0")
+        .unwrap()
+        .0;
+    assert_eq!(first_rect_cleared.height, 2);
+    assert!(state.hits.agent_note_rows.is_empty());
+}
+
+#[test]
+fn compact_later_session_with_note_shows_marker_and_hover_tooltip() {
+    let mut state = state_with_sessions(&["alpha", "beta"]);
+    state.sidebar_width = 36;
+    let agent = state.snapshot.as_deref().unwrap().agents[1].clone();
+    let key = super::super::triage::TriageState::key_for(&ClientEndpointId::Local, &agent);
+    let fb =
+        super::super::triage::TriageState::fallback_key(&ClientEndpointId::Local, &agent.pane_id);
+    state.triage.set_lane(
+        key.clone(),
+        fb.clone(),
+        super::super::triage::AgentLane::Later,
+    );
+    let base = state.triage.resolve(&ClientEndpointId::Local, &agent);
+    state.triage.set_note(
+        key,
+        fb,
+        base,
+        Some("Revisit after release cut next Tuesday".into()),
+    );
+    let frame = state.compose(110, 40).expect("frame");
+    let note_rect = state
+        .hits
+        .agent_note_rows
+        .iter()
+        .find(|(_, ep, pid)| *ep == ClientEndpointId::Local && pid == "pane_s1")
+        .expect("compact later note hit")
+        .0;
+    assert_eq!(note_rect.height, 1);
+    let compact_line: String = frame.cells[usize::from(note_rect.y) * usize::from(frame.width)
+        ..usize::from(note_rect.y) * usize::from(frame.width) + 36]
+        .iter()
+        .map(|c| c.symbol.as_str())
+        .collect();
+    assert!(compact_line.contains('↳'), "{compact_line:?}");
+
+    mouse(
+        &mut state,
+        MouseEventKind::Moved,
+        note_rect.x + 6,
+        note_rect.y,
+    );
+    let hovered = state.compose(110, 40).expect("hovered later frame");
+    let full_text: String = hovered
+        .cells
+        .chunks(hovered.width as usize)
+        .map(|row| row.iter().map(|c| c.symbol.as_str()).collect::<String>())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        full_text.contains("Revisit after release cut"),
+        "{full_text}"
+    );
+    assert!(full_text.contains("next Tuesday"), "{full_text}");
+}
+
+#[test]
+fn auto_focus_displays_when_no_note_and_manual_note_overrides_it() {
+    let mut state = state_with_sessions(&["alpha"]);
+    let config: Config = toml::from_str(
+        r#"
+[ui.sidebar.agents]
+rows = [["state_icon", "$session_title"], ["state_text", "$agent_icon"]]
+"#,
+    )
+    .unwrap();
+    let mut shell = ClientShellConfig::from_config(&config);
+    shell.agent_first_sidebar = true;
+    shell.agent_panel_sort = crate::config::AgentPanelSortConfig::Priority;
+    state.config = shell;
+    state.sidebar_width = 36;
+
+    let auto_text = "Fixing PDF tax rounding — running full integration test suite";
+    let mut next = state.snapshot.as_deref().unwrap().clone();
+    next.agents[0]
+        .tokens
+        .push(("session_focus".into(), auto_text.into()));
+    state.set_snapshot(Box::new(next));
+
+    let frame = state.compose(110, 40).expect("frame with auto focus");
+    let focus_rect = state
+        .hits
+        .agent_note_rows
+        .iter()
+        .find(|(_, ep, pid)| *ep == ClientEndpointId::Local && pid == "pane_s0")
+        .expect("auto focus line hit")
+        .0;
+    let line: String = frame.cells[usize::from(focus_rect.y) * usize::from(frame.width)
+        ..usize::from(focus_rect.y) * usize::from(frame.width) + 36]
+        .iter()
+        .map(|c| c.symbol.as_str())
+        .collect();
+    assert!(line.contains("› Fixing PDF tax rounding"), "{line:?}");
+
+    // Hovering auto-focus shows floating "focus" card with the full untruncated text.
+    mouse(
+        &mut state,
+        MouseEventKind::Moved,
+        focus_rect.x + 4,
+        focus_rect.y,
+    );
+    let hovered = state.compose(110, 40).expect("hovered focus frame");
+    let hovered_text: String = hovered
+        .cells
+        .chunks(hovered.width as usize)
+        .map(|row| row.iter().map(|c| c.symbol.as_str()).collect::<String>())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(hovered_text.contains(" focus "), "{hovered_text}");
+    assert!(hovered_text.contains("full integration"), "{hovered_text}");
+    assert!(hovered_text.contains("test suite"), "{hovered_text}");
+
+    // Adding a manual note overrides the auto-focus line and switches marker/card to "note".
+    let agent = state.snapshot.as_deref().unwrap().agents[0].clone();
+    let key = super::super::triage::TriageState::key_for(&ClientEndpointId::Local, &agent);
+    let fb =
+        super::super::triage::TriageState::fallback_key(&ClientEndpointId::Local, &agent.pane_id);
+    let base = state.triage.resolve(&ClientEndpointId::Local, &agent);
+    state.triage.set_note(
+        key.clone(),
+        fb.clone(),
+        base,
+        Some("Pinned manual reminder after review".into()),
+    );
+    let pinned = state.compose(110, 40).expect("pinned note frame");
+    let pinned_line: String = pinned.cells[usize::from(focus_rect.y) * usize::from(pinned.width)
+        ..usize::from(focus_rect.y) * usize::from(pinned.width) + 36]
+        .iter()
+        .map(|c| c.symbol.as_str())
+        .collect();
+    assert!(pinned_line.contains("↳ Pinned manual reminder"), "{pinned_line:?}");
+    let pinned_full: String = pinned
+        .cells
+        .chunks(pinned.width as usize)
+        .map(|row| row.iter().map(|c| c.symbol.as_str()).collect::<String>())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(pinned_full.contains(" note "), "{pinned_full}");
+
+    // Clearing the manual note falls right back to live auto-focus.
+    let base = state.triage.resolve(&ClientEndpointId::Local, &agent);
+    state.triage.set_note(key, fb, base, None);
+    let restored = state.compose(110, 40).expect("restored focus frame");
+    let restored_line: String = restored.cells
+        [usize::from(focus_rect.y) * usize::from(restored.width)
+            ..usize::from(focus_rect.y) * usize::from(restored.width) + 36]
+        .iter()
+        .map(|c| c.symbol.as_str())
+        .collect();
+    assert!(
+        restored_line.contains("› Fixing PDF tax rounding"),
+        "{restored_line:?}"
+    );
+}

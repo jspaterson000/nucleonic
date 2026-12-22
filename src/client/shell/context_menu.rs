@@ -81,6 +81,7 @@ impl ClientContextMenuOverlay {
             }
             ClientContextMenuTarget::Agent {
                 session_key,
+                has_note,
                 lane,
                 is_done,
                 retire,
@@ -90,6 +91,13 @@ impl ClientContextMenuOverlay {
                 let mut items = vec![item("Rename", Action::Rename)];
                 if session_key.is_some() {
                     items.push(item("Re-title", Action::AgentRetitle));
+                }
+                items.push(item(
+                    if *has_note { "Edit note" } else { "Add note" },
+                    Action::AgentNote,
+                ));
+                if *has_note {
+                    items.push(item("Clear note", Action::AgentClearNote));
                 }
                 if *is_done {
                     items.push(item("Mark handled", Action::AgentMarkHandled));
@@ -221,6 +229,7 @@ impl ClientShellState {
         .map(|(worktree, branch)| (worktree.to_owned(), branch.to_owned()));
         let state_change_seq = agent.state_change_seq;
         let workspace_id = agent.workspace_id.clone();
+        self.hovered_agent_note = None;
         self.overlay = Some(ClientShellOverlay::ContextMenu(ClientContextMenuOverlay {
             target: ClientContextMenuTarget::Agent {
                 endpoint_id,
@@ -229,6 +238,7 @@ impl ClientShellState {
                 triage_key,
                 fallback_key,
                 session_key,
+                has_note: entry.note.is_some(),
                 lane: entry.lane,
                 is_done,
                 state_change_seq,
@@ -535,6 +545,7 @@ impl ClientShellState {
             entry.status.map(|s| s.as_token().to_owned()),
         );
         tokens.insert("triage_name".to_owned(), entry.name.clone());
+        tokens.insert("triage_note".to_owned(), entry.note.clone());
         if let Some(nonce) = retitle_nonce {
             tokens.insert("triage_retitle".to_owned(), Some(nonce));
         }
@@ -746,6 +757,42 @@ impl ClientShellState {
                     Some(nonce),
                     outcome,
                 );
+            }
+            ClientContextMenuAction::AgentNote => {
+                let current = self
+                    .find_endpoint_agent(&endpoint_id, &pane_id)
+                    .and_then(|agent| self.triage.resolve(&endpoint_id, agent).note)
+                    .unwrap_or_default();
+                let title = if current.is_empty() {
+                    "add note"
+                } else {
+                    "edit note (blank = clear)"
+                };
+                self.overlay = Some(ClientShellOverlay::Rename(ClientRenameOverlay {
+                    title,
+                    input: TextEditor::new(&current, false),
+                    target: ClientRenameTarget::SessionNote {
+                        endpoint_id,
+                        pane_id,
+                        triage_key,
+                        fallback_key,
+                    },
+                }));
+            }
+            ClientContextMenuAction::AgentClearNote => {
+                let base = self
+                    .find_endpoint_agent(&endpoint_id, &pane_id)
+                    .map(|agent| self.triage.resolve(&endpoint_id, agent))
+                    .unwrap_or_default();
+                let entry = self.triage.set_note(triage_key, fallback_key, base, None);
+                if self
+                    .hovered_agent_note
+                    .as_ref()
+                    .is_some_and(|(ep, pid)| ep == &endpoint_id && pid == &pane_id)
+                {
+                    self.hovered_agent_note = None;
+                }
+                self.sync_triage_metadata(&endpoint_id, &pane_id, &entry, outcome);
             }
             ClientContextMenuAction::AgentMarkHandled => {
                 let entry = self

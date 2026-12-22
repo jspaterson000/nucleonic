@@ -657,6 +657,7 @@ pub(crate) fn render_sidebar(
         config,
         state.triage,
         state.hovered_agent.map(|(_, p)| p.as_str()),
+        state.hovered_agent_note.map(|(_, p)| p.as_str()),
         state.agent_scroll,
         hits,
     );

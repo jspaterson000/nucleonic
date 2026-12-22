@@ -249,7 +249,10 @@ impl ClientShellState {
                     selection,
                 };
                 if action == crate::protocol::ClientShellCommandAction::Popup {
-                    if self.config.agent_first_sidebar && command.command.contains("herdr-launch") {
+                    if self.config.agent_first_sidebar
+                        && (command.command.contains("herdr-launch")
+                            || command.command.contains("nucleonic-launch"))
+                    {
                         self.arm_session_launch();
                     }
                     self.popup_pending = true;
