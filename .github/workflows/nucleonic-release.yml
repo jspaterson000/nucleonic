@@ -37,10 +37,10 @@ jobs:
     strategy:
       matrix:
         include:
-          - { target: aarch64-apple-darwin, os: macos-latest, name: nucleonic-macos-aarch64 }
-          - { target: x86_64-apple-darwin, os: macos-latest, name: nucleonic-macos-x86_64 }
-          - { target: x86_64-unknown-linux-musl, os: ubuntu-latest, name: nucleonic-linux-x86_64 }
-          - { target: aarch64-unknown-linux-musl, os: ubuntu-latest, name: nucleonic-linux-aarch64 }
+          # One runner builds both macOS versions, because hosted macOS runners are scarce.
+          - { name: macos, os: macos-latest, targets: 'aarch64-apple-darwin,x86_64-apple-darwin' }
+          - { name: linux-x86_64, os: ubuntu-latest, targets: x86_64-unknown-linux-musl }
+          - { name: linux-aarch64, os: ubuntu-latest, targets: aarch64-unknown-linux-musl }
     runs-on: ${{ matrix.os }}
     env:
       LIBGHOSTTY_VT_OPTIMIZE: ReleaseFast
@@ -56,7 +56,7 @@ jobs:
         uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # v1
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN_VERSION }}
-          targets: ${{ matrix.target }}
+          targets: ${{ matrix.targets }}
       - name: Install Zig
         uses: vercel-labs/setup-zig@83c1594f26b86da8a9a8ddd9b5ee5f3af0f96943 # v1.0.2
         with:
@@ -73,20 +73,32 @@ jobs:
       - name: Cache Rust artifacts
         uses: Swatinem/rust-cache@f0d9c3887740aee45f6153b24b3a6b815192ec16 # v2
         with:
-          key: nucleonic-${{ matrix.target }}
+          key: nucleonic-${{ matrix.name }}
       - name: Remove Zig caches
         run: rm -rf .zig-cache vendor/libghostty-vt/.zig-cache vendor/libghostty-vt/zig-out
       - name: Test setup and updates
-        if: matrix.target == 'aarch64-apple-darwin'
+        if: runner.os == 'macOS'
         run: |
           cargo test --locked --bin herdr -- cli::setup cli::nucleonic_install update::
       - name: Build
-        run: cargo build --release --locked --target ${{ matrix.target }}
-      - run: cp target/${{ matrix.target }}/release/herdr ${{ matrix.name }}
+        env:
+          TARGETS: ${{ matrix.targets }}
+        run: |
+          set -euo pipefail
+          mkdir dist
+          for target in ${TARGETS//,/ }; do
+            cargo build --release --locked --target "$target"
+            arch="${target%%-*}"
+            case "$target" in
+              *-apple-darwin) cp "target/$target/release/herdr" "dist/nucleonic-macos-$arch" ;;
+              *) cp "target/$target/release/herdr" "dist/nucleonic-linux-$arch" ;;
+            esac
+          done
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
-          name: ${{ matrix.name }}
-          path: ${{ matrix.name }}
+          name: nucleonic-${{ matrix.name }}
+          path: dist/*
+          if-no-files-found: error
 
   publish:
     needs: [identify, build]
