@@ -216,6 +216,7 @@ fn migrate_wrapper(paths: &InstallPaths) -> io::Result<()> {
 fn iterm_keyboard_map() -> serde_json::Value {
     const COMMAND: u32 = 0x10_0000;
     const SHIFT: u32 = 0x2_0000;
+    const OPTION: u32 = 0x8_0000;
     const NUMPAD: u32 = 0x20_0000;
     const SEND_ESCAPE_SEQUENCE: u32 = 10;
     let mut map = serde_json::Map::new();
@@ -236,6 +237,13 @@ fn iterm_keyboard_map() -> serde_json::Value {
     bind('b' as u32, COMMAND, "[92;3u");
     bind(0xf700, COMMAND | NUMPAD, "[1;3A");
     bind(0xf701, COMMAND | NUMPAD, "[1;3B");
+    // Option keys that iTerm does not send as a clear Alt sequence.
+    bind(0xf700, OPTION | NUMPAD, "[1;3A");
+    bind(0xf701, OPTION | NUMPAD, "[1;3B");
+    bind('\\' as u32, OPTION, "[92;3u");
+    bind(0x0d, OPTION, "[13;3u");
+    bind(0x0d, OPTION | SHIFT, "[13;4u");
+    bind(0x1b, OPTION, "[27;3u");
     serde_json::Value::Object(map)
 }
 
@@ -271,6 +279,23 @@ fn iterm_default_profile_guid() -> Option<String> {
     (output.status.success() && !guid.is_empty() && guid != "nucleonic-profile").then_some(guid)
 }
 
+/// Let iTerm pass right-clicks to applications that use the mouse, unless the user already chose.
+fn pass_right_clicks_to_apps() {
+    const DOMAIN: &str = "com.googlecode.iterm2";
+    const KEY: &str = "ReportRightClick";
+    let run = |args: &[&str]| {
+        Command::new("defaults")
+            .args(args)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
+    };
+    if !run(&["read", DOMAIN, KEY]) && !run(&["write", DOMAIN, KEY, "-bool", "true"]) {
+        tracing::warn!("could not turn on right-click reporting in iTerm");
+    }
+}
+
 /// Add a separate iTerm profile. The user's own profiles do not change.
 fn install_iterm_profile(paths: &InstallPaths, parent_guid: Option<&str>) -> io::Result<String> {
     let path = paths.iterm_profile();
@@ -291,7 +316,7 @@ fn install_iterm_profile(paths: &InstallPaths, parent_guid: Option<&str>) -> io:
         let text = serde_json::to_string_pretty(&profile).map_err(io::Error::other)?;
         write_atomic(&path, text.as_bytes(), 0o644)?;
     }
-    Ok("open the \"Nucleonic\" profile from iTerm's Profiles menu".into())
+    Ok("run nucleonic, choose Always Allow, then start it again for logos and shortcuts".into())
 }
 
 fn map_ghostty_font(paths: &InstallPaths, backup: impl Fn(&Path) -> PathBuf) -> io::Result<String> {
@@ -360,6 +385,7 @@ pub(super) fn install_all(
     ];
     if paths.iterm_support_dir().is_dir() {
         let guid = iterm_default_profile_guid();
+        pass_right_clicks_to_apps();
         steps.push(StepReport::new(
             "iTerm",
             install_iterm_profile(paths, guid.as_deref()),
@@ -477,6 +503,7 @@ mod tests {
         assert_eq!(profile["Name"], "Nucleonic");
         assert_eq!(profile["Dynamic Profile Parent GUID"], "first");
         assert_eq!(profile["Keyboard Map"]["0x6e-0x100000"]["Text"], "n");
+        assert_eq!(profile["Keyboard Map"]["0xf700-0x280000"]["Text"], "[1;3A");
         let fonts: serde_json::Value =
             serde_json::from_str(profile["Special Font Config"].as_str().unwrap()).unwrap();
         assert_eq!(fonts["entries"][0]["start"], 0xF5002);

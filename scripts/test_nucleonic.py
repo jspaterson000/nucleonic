@@ -2,6 +2,7 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import pty
 import subprocess
 import tempfile
 import unittest
@@ -107,6 +108,45 @@ class LauncherTests(unittest.TestCase):
 
     def test_personal_settings_are_exported(self):
         self.assertEqual(self.run_launch({}, "NUCLEONIC_CUSTOM_ICONS=1\nNUCLEONIC_USAGE_COLORS='claude=#6db08d'\n"), "1 claude=#6db08d")
+
+    def run_in_iterm(self, permission, settings="", profile="Work"):
+        """Run the launcher on a terminal, with a fake `defaults` and a fake interface."""
+        with tempfile.TemporaryDirectory() as home:
+            home = Path(home)
+            profiles = home / "Library/Application Support/iTerm2/DynamicProfiles"
+            for folder in (profiles, home / "bin", home / ".config/nucleonic"):
+                folder.mkdir(parents=True)
+            (profiles / "nucleonic.json").write_text("{}")
+            (home / ".config/nucleonic/env").write_text(settings)
+            scripts = {
+                "defaults": f"echo {permission}" if permission else "exit 1",
+                "nucleonic": f'. "{ROOT}/contrib/launch.sh"\necho "[ui $ITERM_PROFILE ${{NUCLEONIC_CUSTOM_ICONS:-0}}]"\nexit 3',
+            }
+            for name, body in scripts.items():
+                (home / "bin" / name).write_text(f"#!/bin/sh\n{body}\n")
+                (home / "bin" / name).chmod(0o755)
+            master, slave = pty.openpty()
+            code = subprocess.run(
+                [str(home / "bin/nucleonic")], stdin=slave, stdout=slave, stderr=slave, timeout=20,
+                env={"HOME": str(home), "PATH": f"{home}/bin:/usr/bin:/bin",
+                     "TERM_PROGRAM": "iTerm.app", "ITERM_PROFILE": profile},
+            ).returncode
+            out = os.read(master, 4096).decode()
+            os.close(slave)
+            os.close(master)
+        self.assertEqual(code, 3)
+        return out.replace("\x1b]1337;SetProfile=", "<").replace("\x07", ">").strip()
+
+    def test_iterm_profile_is_used_only_while_the_interface_is_open(self):
+        self.assertEqual(self.run_in_iterm("0"), "<Nucleonic>[ui Nucleonic 1]\r\n<><Work>")
+
+    def test_iterm_profile_needs_permission(self):
+        self.assertEqual(self.run_in_iterm(""), "<Nucleonic>[ui Work 0]")
+        self.assertEqual(self.run_in_iterm("1"), "[ui Work 0]")
+
+    def test_iterm_profile_switch_can_be_turned_off(self):
+        self.assertEqual(self.run_in_iterm("0", "NUCLEONIC_KEEP_ITERM_PROFILE=1\n"), "[ui Work 0]")
+        self.assertEqual(self.run_in_iterm("0", profile="Nucleonic"), "[ui Nucleonic 1]")
 
 
 class ReleaseTests(unittest.TestCase):

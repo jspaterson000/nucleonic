@@ -101,9 +101,11 @@ Setup adds to your existing agent hooks and status line. It does not replace the
 
 | Terminal | How to start |
 |---|---|
-| iTerm | Open the **Nucleonic** profile from the Profiles menu. It adds logos and `Cmd` shortcuts. Your other profiles do not change. |
+| iTerm | Run `nucleonic`. iTerm asks to change the profile: choose **Always Allow**, then start `nucleonic` again. The tab uses the **Nucleonic** profile (logos, `Cmd` and Option shortcuts) only while Nucleonic is open. |
 | Ghostty | Restart Ghostty, then run `nucleonic`. For `Cmd` shortcuts, see [Keyboard Velocity](#keyboard-velocity). |
 | Other terminals | Run `nucleonic`. Plain symbols replace the logos. |
+
+In iTerm, setup also turns on "Right click bypasses context menu", so right-click opens the Nucleonic menu. If the iTerm menu still opens, restart iTerm.
 
 Restart agents that were already open, so they can report their titles.
 
@@ -124,6 +126,7 @@ Put settings in `~/.config/nucleonic/env`. Updates never change this file.
 ```bash
 NUCLEONIC_USAGE_COLORS='claude=#6db08d'   # usage bar colours
 NUCLEONIC_CUSTOM_ICONS=1                  # logos in a terminal you configured yourself
+NUCLEONIC_KEEP_ITERM_PROFILE=1            # do not change the iTerm profile
 ```
 
 To use the logos in another terminal, map `U+F5002-U+F5005` to the `Nucleonic Icons` font.
