@@ -13,7 +13,12 @@ Privacy:
   - Opt-in joint LLM synthesis (Header + Focus in one structured call with Sonnet -> Haiku ->
     Codex ephemeral fallback) runs only when `NUCLEONIC_NAME_LLM=1`.
 
-Run once with `--once` or continuously as a background daemon (default).
+Claude Code's own session title is used when the transcript has one. Claude Code does not
+write titles when `CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1` is set; the local heuristic applies then.
+
+Run once with `--once`, continuously (default), or with `--ensure` to start one background
+copy if none is running. The `nucleonic` launcher calls `--ensure`. The background copy
+reloads itself after an update and exits when the server has been gone for two minutes.
 """
 
 from __future__ import annotations
@@ -36,6 +41,9 @@ FOCUS_CACHE_PATH = Path(
     os.environ.get("NUCLEONIC_FOCUS_CACHE")
     or Path.home() / ".cache" / "nucleonic" / "session-focus.json"
 )
+LOCK_PATH = Path.home() / ".cache" / "nucleonic" / "titles.lock"
+LOG_PATH = Path.home() / ".cache" / "nucleonic" / "titles.log"
+SERVER_GONE_EXIT_S = 120.0
 SOURCE_ID = "nucleonic-titles"
 TTL_MS = 30_000
 REFRESH_S = 10.0
@@ -438,6 +446,44 @@ def _find_transcript(session_id: str, kind: str) -> Path | None:
     if found:
         _transcript_paths[key] = found
     return found
+
+
+_own_titles: dict[Path, tuple[int, str]] = {}
+
+
+def claude_own_title(session_id: str) -> str:
+    """Return the newest title Claude Code saved in the transcript, reading only new bytes."""
+    path = _find_transcript(session_id, "claude")
+    if path is None:
+        return ""
+    offset, title = _own_titles.get(path, (0, ""))
+    try:
+        size = path.stat().st_size
+        if size < offset:
+            offset, title = 0, ""
+        if size == offset:
+            return title
+        with path.open("rb") as handle:
+            handle.seek(offset)
+            for line in handle:
+                if not line.endswith(b"\n"):
+                    break  # A partial write: read it again on the next poll.
+                offset += len(line)
+                if b'-title"' not in line:
+                    continue
+                try:
+                    item = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(item, dict):
+                    continue
+                key = {"ai-title": "aiTitle", "custom-title": "customTitle"}.get(str(item.get("type")))
+                if key and str(item.get(key) or "").strip():
+                    title = " ".join(str(item[key]).split())
+    except OSError:
+        return title
+    _own_titles[path] = (offset, title)
+    return title
 
 
 def _history_prompts_by_session(path: Path, id_key: str, text_key: str) -> dict[str, list[str]]:
@@ -1097,10 +1143,11 @@ def sync_once(
     seen_triage_name: dict[str, str | None],
     seen_retitle: dict[str, str],
     sticky_titles: dict[str, tuple[str, str]],
-) -> None:
+) -> bool:
+    """Publish metadata for every agent pane. Return False when no server answers."""
     snapshot = fetch_snapshot()
     if not snapshot:
-        return
+        return False
     names = load_name_cache()
     namer = name_bin()
     now = time.monotonic()
@@ -1221,6 +1268,14 @@ def sync_once(
             str(cached_entry.get("title") or "").strip() if isinstance(cached_entry, dict) else ""
         )
 
+        if (
+            kind.startswith("claude")
+            and session_id
+            and not locked_title
+            and os.environ.get("NUCLEONIC_NAME_LLM", "0") != "1"
+        ):
+            title = claude_own_title(session_id) or title
+
         focus = ""
         if session_id:
             sibs = sorted({t for sid, t in open_titles.items() if sid != session_id and t})
@@ -1242,6 +1297,10 @@ def sync_once(
             sticky_titles[pane_id] = (kind, title)
         elif pane_id in sticky_titles and sticky_titles[pane_id][0] == kind:
             title = sticky_titles[pane_id][1]
+        else:
+            # A session with no prompt yet still needs a readable first line.
+            home = str(Path.home())
+            title = Path(cwd).name if cwd and cwd != home else "New session"
         if title:
             desired["session_title"] = title
         if focus:
@@ -1256,10 +1315,56 @@ def sync_once(
         last_sent.pop(stale_id, None)
         seen_retitle.pop(stale_id, None)
         sticky_titles.pop(stale_id, None)
+    return True
+
+
+def _stamp(path: Path) -> tuple[int, int] | None:
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    return (st.st_mtime_ns, st.st_size)
+
+
+def acquire_lock() -> Any | None:
+    """Hold an exclusive lock for the life of the process, or return None if one runs."""
+    import fcntl
+
+    LOCK_PATH.parent.mkdir(parents=True, exist_ok=True)
+    handle = LOCK_PATH.open("a+", encoding="utf-8")
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        handle.close()
+        return None
+    return handle
+
+
+def ensure_running() -> int:
+    """Start a detached copy. A second copy exits at once because of the lock."""
+    LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
+    with LOG_PATH.open("w", encoding="utf-8") as log:
+        subprocess.Popen(
+            [sys.executable, str(Path(__file__).resolve())],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=log,
+            start_new_session=True,
+            cwd=str(Path.home()),
+        )
+    return 0
 
 
 def main(argv: list[str]) -> int:
+    if "--ensure" in argv:
+        return ensure_running()
     once = "--once" in argv
+    lock = None if once else acquire_lock()
+    if not once and lock is None:
+        return 0
+    script = Path(__file__).resolve()
+    script_stamp = _stamp(script)
+    last_seen_server = time.monotonic()
     last_sent: dict[str, tuple[dict[str, str], float]] = {}
     seen_triage_name: dict[str, str | None] = {}
     seen_retitle: dict[str, str] = {}
@@ -1286,9 +1391,15 @@ def main(argv: list[str]) -> int:
                 pass
             last_refresh = now
 
-        sync_once(last_sent, seen_triage_name, seen_retitle, sticky_titles)
+        if sync_once(last_sent, seen_triage_name, seen_retitle, sticky_titles):
+            last_seen_server = time.monotonic()
         if once:
             return 0
+        if time.monotonic() - last_seen_server > SERVER_GONE_EXIT_S:
+            return 0
+        stamp = _stamp(script)
+        if stamp and stamp != script_stamp:
+            os.execv(sys.executable, [sys.executable, str(script)])
         time.sleep(POLL_SECONDS)
 
 

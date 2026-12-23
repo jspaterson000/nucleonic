@@ -1,5 +1,9 @@
 //! Build identity helpers.
 
+/// Rolling Nucleonic release manifest. Every push to `main` publishes a new one.
+pub const NUCLEONIC_MANIFEST_URL: &str =
+    "https://github.com/jspaterson000/nucleonic/releases/latest/download/nucleonic.json";
+
 pub const BASE_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub fn channel() -> &'static str {

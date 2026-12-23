@@ -1,0 +1,132 @@
+name: Nucleonic release
+
+# Every push to main publishes a build. `nucleonic update` then offers it to all users.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nucleonic-release
+  cancel-in-progress: false
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+  RUST_TOOLCHAIN_VERSION: 1.96.1
+
+jobs:
+  identify:
+    if: github.repository == 'jspaterson000/nucleonic' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      build_id: ${{ steps.id.outputs.build_id }}
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        with:
+          persist-credentials: false
+      - id: id
+        run: echo "build_id=$(TZ=UTC git log -1 --format=%cd --date=format-local:%Y%m%d%H%M)-$(git rev-parse --short=8 HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Test helpers and release tooling
+        run: python3 -m unittest scripts.test_nucleonic
+
+  build:
+    needs: identify
+    strategy:
+      matrix:
+        include:
+          - { target: aarch64-apple-darwin, os: macos-latest, name: nucleonic-macos-aarch64 }
+          - { target: x86_64-apple-darwin, os: macos-latest, name: nucleonic-macos-x86_64 }
+          - { target: x86_64-unknown-linux-musl, os: ubuntu-latest, name: nucleonic-linux-x86_64 }
+          - { target: aarch64-unknown-linux-musl, os: ubuntu-latest, name: nucleonic-linux-aarch64 }
+    runs-on: ${{ matrix.os }}
+    env:
+      LIBGHOSTTY_VT_OPTIMIZE: ReleaseFast
+      LIBGHOSTTY_VT_SIMD: 'true'
+      HERDR_BUILD_CHANNEL: preview
+      HERDR_BUILD_ID: ${{ needs.identify.outputs.build_id }}
+      HERDR_BUILD_COMMIT: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # v1
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN_VERSION }}
+          targets: ${{ matrix.target }}
+      - name: Install Zig
+        uses: vercel-labs/setup-zig@83c1594f26b86da8a9a8ddd9b5ee5f3af0f96943 # v1.0.2
+        with:
+          version: 0.16.0
+      - name: Install Linux build tools
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build musl-tools gcc-aarch64-linux-gnu crossbuild-essential-arm64
+          echo "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=aarch64-linux-gnu-gcc" >> "$GITHUB_ENV"
+      - name: Install macOS build tools
+        if: runner.os == 'macOS'
+        run: HOMEBREW_NO_AUTO_UPDATE=1 brew install cmake ninja
+      - name: Cache Rust artifacts
+        uses: Swatinem/rust-cache@f0d9c3887740aee45f6153b24b3a6b815192ec16 # v2
+        with:
+          key: nucleonic-${{ matrix.target }}
+      - name: Remove Zig caches
+        run: rm -rf .zig-cache vendor/libghostty-vt/.zig-cache vendor/libghostty-vt/zig-out
+      - name: Test setup and updates
+        if: matrix.target == 'aarch64-apple-darwin'
+        run: |
+          cargo test --locked --bin herdr -- cli::setup cli::nucleonic_install update::
+      - name: Build
+        run: cargo build --release --locked --target ${{ matrix.target }}
+      - run: cp target/${{ matrix.target }}/release/herdr ${{ matrix.name }}
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: ${{ matrix.name }}
+          path: ${{ matrix.name }}
+
+  publish:
+    needs: [identify, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BUILD_ID: ${{ needs.identify.outputs.build_id }}
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          path: assets
+          merge-multiple: true
+      - name: Publish the build and its manifest
+        run: |
+          set -euo pipefail
+          TAG="build-$BUILD_ID"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "$TAG is already published"
+            exit 0
+          fi
+          gh release download --pattern nucleonic.json --output previous.json || true
+          SINCE="$(python3 -c 'import json; print(json.load(open("previous.json"))["commit"])' 2>/dev/null || true)"
+          if [ -n "$SINCE" ] && git merge-base --is-ancestor "$SINCE" HEAD 2>/dev/null; then
+            git log --no-merges --format='- %s' "$SINCE..HEAD" > notes.md
+          else
+            git log -1 --format='- %s' > notes.md
+          fi
+          python3 scripts/nucleonic_release.py \
+            --build-id "$BUILD_ID" --commit "$GITHUB_SHA" \
+            --built-at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            --notes-file notes.md --asset-dir assets --previous previous.json \
+            --download-base "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG" \
+            --output assets/nucleonic.json
+          cp contrib/install.sh assets/install.sh
+          # Upload to a draft first, so users never see a release with missing files.
+          gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "Nucleonic $BUILD_ID" --notes-file notes.md assets/*
+          gh release edit "$TAG" --draft=false --latest

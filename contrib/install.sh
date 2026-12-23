@@ -1,99 +1,124 @@
-#!/usr/bin/env sh
-# Nucleonic installer — builds the binary, installs optional helpers, and launches `nucleonic setup`.
+#!/bin/sh
+# Nucleonic installer.
+#   curl -fsSL https://github.com/jspaterson000/nucleonic/releases/latest/download/install.sh | sh
 set -eu
 
-REPO_ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
-BIN_DIR="${NUCLEONIC_BIN_DIR:-$HOME/.local/bin}"
-LIB_DIR="${NUCLEONIC_LIB_DIR:-$HOME/.local/lib/nucleonic}"
-SKIP_BUILD=0
+MANIFEST_URL="${NUCLEONIC_MANIFEST_URL:-https://github.com/jspaterson000/nucleonic/releases/latest/download/nucleonic.json}"
+LIB_DIR="$HOME/.local/lib/nucleonic"
+BIN_DIR="$HOME/.local/bin"
+SOURCE=0
 SKIP_SETUP=0
-PREBUILT_BIN=""
+DEFAULTS=0
+BINARY=""
+TMP=""
+
+fail() {
+  echo "error: $*" >&2
+  exit 1
+}
+
+usage() {
+  cat <<'USAGE'
+Nucleonic installer
+
+  install.sh                 Download the latest build, then run setup
+  install.sh --defaults      Use the recommended settings without questions
+  install.sh --from-source   Build this checkout (needs Rust and Zig 0.16)
+  install.sh --binary PATH   Install a binary you already built
+  install.sh --skip-setup    Install the files but keep your current settings
+USAGE
+}
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
+    --from-source) SOURCE=1 ;;
+    --skip-setup) SKIP_SETUP=1 ;;
+    --defaults) DEFAULTS=1 ;;
     --binary)
-      if [ "$#" -lt 2 ]; then
-        echo "--binary requires a path" >&2
-        exit 2
-      fi
-      PREBUILT_BIN="$2"
-      SKIP_BUILD=1
-      shift 2
-      ;;
-    --skip-setup)
-      SKIP_SETUP=1
+      [ "$#" -ge 2 ] || fail "--binary requires a path"
+      BINARY="$2"
       shift
       ;;
-    -h|--help)
-      cat <<'EOF'
-Nucleonic installer
-
-Usage:
-  ./contrib/install.sh                 Build from source, install helpers, launch setup TUI
-  ./contrib/install.sh --binary PATH   Install a prebuilt binary instead of compiling
-  ./contrib/install.sh --skip-setup    Skip the interactive setup wizard after install
-EOF
+    -h | --help)
+      usage
       exit 0
       ;;
-    *)
-      echo "Unknown option: $1" >&2
-      exit 2
-      ;;
+    *) fail "unknown option: $1" ;;
   esac
+  shift
 done
 
-mkdir -p "$BIN_DIR" "$LIB_DIR"
+command -v python3 >/dev/null 2>&1 || fail "python3 is required (on macOS, run: xcode-select --install)"
 
-if [ "$SKIP_BUILD" -eq 0 ]; then
-  if ! command -v cargo >/dev/null 2>&1; then
-    echo "cargo is required to build from source (https://rustup.rs)." >&2
-    exit 1
-  fi
+download() {
+  command -v curl >/dev/null 2>&1 || fail "curl is required"
+  case "$(uname -s)" in
+    Darwin) os=macos ;;
+    Linux) os=linux ;;
+    *) fail "unsupported system: $(uname -s)" ;;
+  esac
+  case "$(uname -m)" in
+    arm64 | aarch64) arch=aarch64 ;;
+    x86_64 | amd64) arch=x86_64 ;;
+    *) fail "unsupported processor: $(uname -m)" ;;
+  esac
+  TMP="$(mktemp -d)"
+  trap 'rm -rf "$TMP"' EXIT
+  trap 'exit 1' HUP INT TERM
+  curl -fsSL --retry 3 --max-time 30 -o "$TMP/nucleonic.json" "$MANIFEST_URL" ||
+    fail "could not download the release list"
+  asset="$(python3 -c '
+import json, sys
+asset = json.load(open(sys.argv[1]))["assets"][sys.argv[2]]
+print(asset["url"], asset["sha256"])
+' "$TMP/nucleonic.json" "$os-$arch")" || fail "no build is available for $os-$arch"
+  echo "Downloading Nucleonic for $os-$arch..."
+  curl -fsSL --retry 3 --max-time 300 -o "$TMP/herdr" "${asset% *}" || fail "download failed"
+  actual="$(python3 -c 'import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$TMP/herdr")"
+  [ "$actual" = "${asset##* }" ] || fail "the download is damaged (checksum mismatch)"
+  BINARY="$TMP/herdr"
+}
+
+build() {
+  root="$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)"
+  [ -f "$root/Cargo.toml" ] || fail "--from-source must run from a Nucleonic checkout"
+  command -v cargo >/dev/null 2>&1 || fail "cargo is required (https://rustup.rs)"
   if [ -z "${ZIG:-}" ] && ! command -v zig >/dev/null 2>&1; then
-    if command -v mise >/dev/null 2>&1; then
-      ZIG="$(mise which zig 2>/dev/null || true)"
-      export ZIG
-    fi
+    ZIG="$(mise which zig 2>/dev/null || true)"
+    [ -n "$ZIG" ] || fail "zig 0.16 is required (set ZIG or install zig)"
+    export ZIG
   fi
-  if [ -z "${ZIG:-}" ] && ! command -v zig >/dev/null 2>&1; then
-    echo "zig (0.16+) is required to compile vendored libghostty-vt (set ZIG or install zig)." >&2
-    exit 1
-  fi
-  echo "Building Nucleonic (release)..."
-  cargo build --release --manifest-path "$REPO_ROOT/Cargo.toml"
-  PREBUILT_BIN="$REPO_ROOT/target/release/herdr"
+  cargo build --release --locked --manifest-path "$root/Cargo.toml"
+  BINARY="${CARGO_TARGET_DIR:-$root/target}/release/herdr"
+}
+
+if [ -z "$BINARY" ]; then
+  if [ "$SOURCE" -eq 1 ]; then build; else download; fi
 fi
+[ -f "$BINARY" ] || fail "binary not found: $BINARY"
 
-if [ ! -f "$PREBUILT_BIN" ]; then
-  echo "Binary not found at $PREBUILT_BIN" >&2
-  exit 1
-fi
-
-cp "$PREBUILT_BIN" "$LIB_DIR/herdr.tmp"
-chmod +x "$LIB_DIR/herdr.tmp"
-mv -f "$LIB_DIR/herdr.tmp" "$LIB_DIR/herdr"
-
-for helper in nucleonic-usage nucleonic-titles nucleonic-name nucleonic-telemetry nucleonic-launch nucleonic-metrics; do
-  if [ -f "$REPO_ROOT/contrib/$helper" ]; then
-    cp "$REPO_ROOT/contrib/$helper" "$BIN_DIR/$helper"
-    chmod +x "$BIN_DIR/$helper"
-  fi
-done
-
-echo "Installed binary:  $LIB_DIR/herdr"
-echo "Installed helpers: $BIN_DIR/nucleonic-{usage,titles,name,telemetry,launch,metrics}"
+mkdir -p "$LIB_DIR" "$BIN_DIR"
+cp "$BINARY" "$LIB_DIR/.herdr.tmp"
+chmod 755 "$LIB_DIR/.herdr.tmp"
+"$LIB_DIR/.herdr.tmp" --version >/dev/null 2>&1 || {
+  rm -f "$LIB_DIR/.herdr.tmp"
+  fail "this build does not run on this computer"
+}
+mv -f "$LIB_DIR/.herdr.tmp" "$LIB_DIR/herdr"
+echo "Installed $("$LIB_DIR/herdr" --version)"
 
 case ":$PATH:" in
   *":$BIN_DIR:"*) ;;
-  *)
-    echo ""
-    echo "Note: $BIN_DIR is not on your PATH yet. Add this to your ~/.zshrc or ~/.bashrc:"
-    echo "  export PATH=\"$BIN_DIR:\$PATH\""
-    ;;
+  *) echo "Add this line to your shell profile: export PATH=\"$BIN_DIR:\$PATH\"" ;;
 esac
 
-if [ "$SKIP_SETUP" -eq 0 ] && [ -t 0 ] && [ -t 1 ]; then
-  exec "$LIB_DIR/herdr" setup
+if [ "$SKIP_SETUP" -eq 1 ]; then
+  "$LIB_DIR/herdr" setup --refresh
+elif [ "$DEFAULTS" -eq 1 ]; then
+  "$LIB_DIR/herdr" setup --defaults
+elif [ -t 1 ] && (: </dev/tty) 2>/dev/null; then
+  # The script itself can arrive on stdin, so setup reads the keyboard directly.
+  "$LIB_DIR/herdr" setup </dev/tty
 else
-  echo "Run '$LIB_DIR/herdr setup' in a terminal (or '--defaults') to configure Nucleonic."
+  "$LIB_DIR/herdr" setup --defaults
 fi

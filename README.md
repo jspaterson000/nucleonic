@@ -70,40 +70,87 @@ Know exactly how fast you're burning across every provider, account, and machine
 - **Merged split-pane sessions** — pair Claude with Codex or a test runner in a split tab; Nucleonic keeps them on one sidebar row carrying both provider logos and surfacing whichever pane needs you.
 
 ### Pure-Black Obsidian Craft
-- **Calm colour hierarchy** — pure `#000000` canvas where colour belongs strictly to provider brands (`◆` Claude, `◇` Codex, `✦` Antigravity / Gemini, `◈` OpenCode, `▸` Cursor) and actionable signals (red = `needs me`, sage = `done`). Optional `NUCLEONIC_CUSTOM_ICONS=1` for custom PUA brand fonts.
+- **Calm colour hierarchy** — pure `#000000` canvas where colour belongs strictly to provider brands (`◆` Claude, `◇` Codex, `✦` Antigravity / Gemini, `◈` OpenCode, `▸` Cursor) and actionable signals (red = `needs me`, sage = `done`). Setup adds the real provider logos in iTerm and Ghostty.
 - **7-column Collapsed Icon Dock Rail** — collapse the sidebar (`Cmd+\`, `Cmd+B`, or `«`) into a sleek pure-black icon rail with full-width brand logos, status dots, active/blocked `▎` rails, telemetry trigger (`◔`), and compact machine indicators.
 - **Minimal Machines Bar** — hairline-embedded `─ machines ─` header matching `─ usage ─`, OS glyphs, active focus rail, dynamic height for 3+ machines, optional live CPU% pressure pills, and quiet `sleeping ○` status for on-demand cloud workers. See [`contrib/remote-workers.md`](./contrib/remote-workers.md).
 
 ### Interactive Setup & Zero-Friction Helpers
 - **`nucleonic setup`** — pure-black terminal wizard with live sidebar preview, automatic agent CLI detection, 1-click **usage account linking** (safely installs or chains Claude Code's `statusLine` hook with backup, optional 2nd Claude account, automatic Codex detection, and custom drop-ins), built-in **remote SSH machine linking** (`~/.ssh/config` discovery or manual host entry), and a ready-to-run `~/.local/bin/nucleonic` wrapper.
-- **Privacy-first session titling, live focus & launcher** — `contrib/nucleonic-titles` and `contrib/nucleonic-name` run **100% locally** using fast heuristic & transcript extractors by default (opt in to `NUCLEONIC_NAME_LLM=1` for LLM titles); `contrib/nucleonic-launch` gives `Cmd+N` a fast repo/worktree/host picker that supports wake-on-demand remote workers.
+- **Privacy-first session titling, live focus & launcher** — `contrib/nucleonic-titles` and `contrib/nucleonic-name` run **100% locally** by default. They use Claude Code's own session titles and fast local extractors (opt in to `NUCLEONIC_NAME_LLM=1` for LLM titles); `contrib/nucleonic-launch` gives `Cmd+N` a fast repo/worktree/host picker that supports wake-on-demand remote workers.
 
 ---
 
 ## Quick Start
 
-Requires Rust (`cargo`) and **Zig 0.16+** (for the vendored `libghostty-vt` terminal parser).
+Works on macOS and Linux (Apple Silicon, ARM64 and x86-64). Needs `python3`.
+
+```bash
+curl -fsSL https://github.com/jspaterson000/nucleonic/releases/latest/download/install.sh | sh
+```
+
+The installer downloads the latest build, checks it, and opens setup. Setup then:
+
+- connects Claude Code, Codex, Antigravity and OpenCode, so sessions show titles and status
+- shows usage for Claude Code, Codex and Antigravity
+- installs the provider logos and connects them to your terminal
+- starts live titles each time you open Nucleonic
+
+Setup adds to your existing agent hooks and status line. It does not replace them.
+
+**Start Nucleonic**
+
+| Terminal | How to start |
+|---|---|
+| iTerm | Open the **Nucleonic** profile from the Profiles menu. It adds logos and `Cmd` shortcuts. Your other profiles do not change. |
+| Ghostty | Restart Ghostty, then run `nucleonic`. For `Cmd` shortcuts, see [Keyboard Velocity](#keyboard-velocity). |
+| Other terminals | Run `nucleonic`. Plain symbols replace the logos. |
+
+Restart agents that were already open, so they can report their titles.
+
+### Update
+
+Nucleonic tells you when a new build is ready. Detach with `Ctrl+Space`, then `d`, and run:
+
+```bash
+nucleonic update
+```
+
+This updates the app, helpers, logos and agent hooks. It keeps your `config.toml` and your personal settings.
+
+### Personal settings
+
+Put settings in `~/.config/nucleonic/env`. Updates never change this file.
+
+```bash
+NUCLEONIC_USAGE_COLORS='claude=#6db08d'   # usage bar colours
+NUCLEONIC_CUSTOM_ICONS=1                  # logos in a terminal you configured yourself
+```
+
+To use the logos in another terminal, map `U+F5002-U+F5005` to the `Nucleonic Icons` font.
+
+### Other setup commands
+
+```bash
+nucleonic setup                 # open setup again
+nucleonic setup --defaults      # use the recommended settings without questions
+nucleonic setup --refresh       # reinstall helpers, logos and hooks; keep your config
+nucleonic setup --print-config  # show the generated config.toml
+```
+
+### Titles are missing?
+
+- Restart the agent. Agents report their session when they start.
+- Check `~/.claude/settings.json` for `CLAUDE_CODE_DISABLE_TERMINAL_TITLE`. Claude Code writes no titles while it is set.
+- Run `nucleonic integration status` to see which agents are connected.
+
+### Build from source
+
+Needs Rust and Zig 0.16.
 
 ```bash
 git clone https://github.com/jspaterson000/nucleonic
 cd nucleonic
-./contrib/install.sh
-```
-
-`install.sh` compiles the release binary into `~/.local/lib/nucleonic/herdr` (staying wire-compatible with existing Herdr servers and CLI tooling), installs the optional helpers (`nucleonic-usage`, `nucleonic-titles`, `nucleonic-name`, `nucleonic-telemetry`, `nucleonic-launch`, `nucleonic-metrics`) into `~/.local/bin/`, and opens the interactive setup wizard.
-
-Launch anytime:
-
-```bash
-nucleonic
-```
-
-Re-run or inspect setup anytime:
-
-```bash
-nucleonic setup                 # interactive pure-black TUI with live preview
-nucleonic setup --defaults      # non-interactive recommended defaults
-nucleonic setup --print-config  # preview generated config.toml on stdout
+./contrib/install.sh --from-source
 ```
 
 ---
@@ -124,6 +171,24 @@ Designed for Ghostty / modern Kitty-protocol terminals (macOS `Cmd` bindings map
 | `Cmd+\` or `Cmd+B` | Toggle 7-col Icon Dock Rail |
 | `Cmd+U` / `Alt+U` | Open fullscreen Braille Telemetry dashboard (or click `usage`) |
 | `Cmd+N` / `Alt+N` | Open session launcher popup |
+
+The iTerm **Nucleonic** profile includes the `Cmd` shortcuts. In Ghostty, add these lines to your config:
+
+```ini
+macos-option-as-alt = true
+keybind = super+j=esc:j
+keybind = super+k=esc:k
+keybind = super+n=esc:n
+keybind = super+u=esc:u
+keybind = super+w=esc:w
+keybind = super+backslash=csi:92;3u
+keybind = super+b=csi:92;3u
+keybind = super+shift+d=esc:D
+keybind = super+shift+l=esc:L
+keybind = super+shift+u=esc:U
+keybind = super+arrow_up=csi:1;3A
+keybind = super+arrow_down=csi:1;3B
+```
 
 All upstream prefix keybindings (`Ctrl+Space` or `Ctrl+B`), copy mode, pane splits, detach/reattach, SSH machines, and plugin APIs work out of the box.
 
@@ -148,7 +213,8 @@ Point `NUCLEONIC_USAGE_COMMAND` (or `HERDR_USAGE_COMMAND`) to any executable tha
    ```json
    "command": "sh -c 'in=$(cat); printf \"%s\" \"$in\" | nucleonic-usage --claude-status 1; printf \"%s\" \"$in\" | /path/to/your-statusline'"
    ```
-3. **Any other provider (drop-in JSON)** — write any `*.json` file to `~/.cache/nucleonic/usage.d/` (or generate an example via `nucleonic-usage --sample cursor`):
+3. **Antigravity CLI** — read every five minutes with `agy -p /quota`. This uses no turns or tokens.
+4. **Any other provider (drop-in JSON)** — write any `*.json` file to `~/.cache/nucleonic/usage.d/` (or generate an example via `nucleonic-usage --sample cursor`):
    ```json
    {
      "provider": "cursor",
@@ -188,7 +254,8 @@ Point `NUCLEONIC_USAGE_COMMAND` (or `HERDR_USAGE_COMMAND`) to any executable tha
 - `NUCLEONIC_AGENT_FIRST_SIDEBAR=1` — enable the agent-first triage sidebar, icon dock rail, and machines bar.
 - `NUCLEONIC_USAGE_COMMAND=/path/to/collector` — command producing usage snapshot JSON.
 - `NUCLEONIC_USAGE_PROVIDERS=claude,codex` — optional comma-separated provider allowlist for `nucleonic-usage`.
-- `NUCLEONIC_CUSTOM_ICONS=1` — opt into Private Use Area brand glyphs if using a custom icon font.
+- `NUCLEONIC_CUSTOM_ICONS=1` — show provider logos. The launcher sets this in terminals that map the logo font.
+- `NUCLEONIC_USAGE_COLORS=claude=#6db08d` — optional usage bar colours for each provider.
 - `NUCLEONIC_NAME_LLM=1` — opt in to LLM session titling in `nucleonic-name` (default: `0`, 100% local heuristic).
 - `NUCLEONIC_HOST_METRICS_DIR=/path/to/dir` — directory holding `self.json` and `peer-<host>.json` live host CPU metrics for sidebar pills (default: `~/.local/state/compute`).
 - `NUCLEONIC_SLEEPING_HOSTS=cloud-box` — comma-separated labels of disabled on-demand cloud hosts rendered as muted `sleeping ○` instead of `disabled ○` (or configure `~/.config/nucleonic/wakeable.json`; see [`contrib/remote-workers.md`](./contrib/remote-workers.md)).

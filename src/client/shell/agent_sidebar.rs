@@ -796,14 +796,14 @@ pub(super) fn agent_row(
     let agent_icons = glyph.as_ref().map(|glyph| {
         let color = icon_brand_color(glyph, agent.agent.as_deref(), config.palette.subtext0);
         AgentIcon {
-            glyph: glyph.clone(),
+            glyph: super::usage::client_provider_glyph(glyph).to_owned(),
             color,
             model_name: model_name.clone(),
             account_tag: account_tag.clone(),
         }
     });
-    let icon_label = glyph.as_ref().map(|glyph| {
-        let mut s = glyph.clone();
+    let icon_label = glyph.as_deref().map(|glyph| {
+        let mut s = super::usage::client_provider_glyph(glyph).to_owned();
         match (&model_name, &account_tag) {
             (Some(model), Some((tag, _))) => {
                 s.push(' ');

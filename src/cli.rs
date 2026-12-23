@@ -28,6 +28,8 @@ mod completion;
 mod integration;
 mod machine;
 mod notification;
+#[cfg(unix)]
+mod nucleonic_install;
 mod pane;
 mod plugin;
 mod protocol_guard;

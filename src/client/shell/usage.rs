@@ -242,14 +242,38 @@ fn use_custom_pua_icons() -> bool {
             || std::env::var("HERDR_CUSTOM_ICONS").as_deref() == Ok("1"))
 }
 
+/// Show a provider glyph in the form this terminal can draw. The titles helper publishes one
+/// glyph for every client, but only the client knows if its terminal has the logo font.
+pub(super) fn client_provider_glyph(glyph: &str) -> &str {
+    if cfg!(test) {
+        return glyph;
+    }
+    provider_glyph_for(glyph, use_custom_pua_icons())
+}
+
+fn provider_glyph_for(glyph: &str, custom_pua: bool) -> &str {
+    const GLYPHS: [(&str, &str); 4] = [
+        ("\u{f5002}", "◇"),
+        ("\u{f5003}", "◆"),
+        ("\u{f5004}", "◈"),
+        ("\u{f5005}", "✦"),
+    ];
+    GLYPHS
+        .iter()
+        .find(|(logo, plain)| glyph == *logo || glyph == *plain)
+        .map_or(
+            glyph,
+            |(logo, plain)| if custom_pua { *logo } else { *plain },
+        )
+}
+
 fn provider_visual(provider: &str, custom_pua: bool) -> (&'static str, (u8, u8, u8)) {
     match provider.trim().to_ascii_lowercase().as_str() {
         "claude" | "anthropic" => (if custom_pua { "\u{f5003}" } else { "◆" }, CLAUDE_RGB),
         "codex" | "openai" => (if custom_pua { "\u{f5002}" } else { "◇" }, CODEX_RGB),
-        "antigravity" | "agy" | "antigravity-cli" | "gemini" => (
-            if custom_pua { "\u{f5005}" } else { "✦" },
-            ANTIGRAVITY_RGB,
-        ),
+        "antigravity" | "agy" | "antigravity-cli" | "gemini" => {
+            (if custom_pua { "\u{f5005}" } else { "✦" }, ANTIGRAVITY_RGB)
+        }
         "opencode" => (if custom_pua { "\u{f5004}" } else { "◈" }, OPENCODE_RGB),
         "cursor" => ("▸", CURSOR_RGB),
         _ => ("●", DEFAULT_RGB),
@@ -487,9 +511,12 @@ pub(super) fn render(
             faint,
         );
         put_text(buffer, panel.x + 1, panel.y, 7, " usage ", dim);
-        let banked_source = rows
-            .iter()
-            .find_map(|r| r.provider.banked_resets.as_ref().filter(|b| b.available_count > 0));
+        let banked_source = rows.iter().find_map(|r| {
+            r.provider
+                .banked_resets
+                .as_ref()
+                .filter(|b| b.available_count > 0)
+        });
         if let Some(banked) = banked_source {
             let n = banked.available_count;
             let soon = banked
@@ -569,7 +596,14 @@ pub(super) fn render(
             if let Some(bg) = row_bg {
                 status_style = status_style.bg(bg);
             }
-            put_text(buffer, bar_x, y, end.saturating_sub(bar_x), status, status_style);
+            put_text(
+                buffer,
+                bar_x,
+                y,
+                end.saturating_sub(bar_x),
+                status,
+                status_style,
+            );
             y += 1;
             continue;
         };
@@ -588,7 +622,9 @@ pub(super) fn render(
             quiet,
             palette,
         );
-        draw_pacing_tick(buffer, bar_x, y, bar_w, primary, usage.now, quiet, is_hovered, palette);
+        draw_pacing_tick(
+            buffer, bar_x, y, bar_w, primary, usage.now, quiet, is_hovered, palette,
+        );
         if let Some(scoped) = provider.scoped.first() {
             draw_scoped(
                 buffer,
@@ -710,7 +746,8 @@ fn pacing_hover_label(provider: &Provider, now: u64, palette: &Palette) -> Optio
             return None;
         }
         let remaining = resets_at - now;
-        let elapsed_pct = ((1.0 - (remaining as f64 / duration_secs as f64)) * 100.0).clamp(0.0, 100.0);
+        let elapsed_pct =
+            ((1.0 - (remaining as f64 / duration_secs as f64)) * 100.0).clamp(0.0, 100.0);
         let used = w.used_percent.clamp(0.0, 100.0);
         let delta = used - elapsed_pct;
         let proj = if elapsed_pct >= 5.0 {
@@ -718,9 +755,7 @@ fn pacing_hover_label(provider: &Provider, now: u64, palette: &Palette) -> Optio
         } else {
             None
         };
-        let proj_str = proj
-            .map(|p| format!(" (~{p}%)"))
-            .unwrap_or_default();
+        let proj_str = proj.map(|p| format!(" (~{p}%)")).unwrap_or_default();
         let (status, color) = if delta <= -5.0 {
             (format!("{}% under", (-delta).round() as i64), palette.green)
         } else if delta >= 5.0 {
@@ -745,7 +780,10 @@ fn pacing_hover_label(provider: &Provider, now: u64, palette: &Palette) -> Optio
             .map(|r| short_countdown(r - now))
             .unwrap_or_else(|| "—".into());
         return Some((
-            format!("5h window · {:.0}% used · resets {reset}", s.used_percent.clamp(0.0, 100.0)),
+            format!(
+                "5h window · {:.0}% used · resets {reset}",
+                s.used_percent.clamp(0.0, 100.0)
+            ),
             Style::default().fg(palette.subtext0),
         ));
     }
@@ -847,6 +885,14 @@ fn draw_scoped(
 mod tests {
     use super::*;
 
+    #[test]
+    fn provider_glyphs_follow_the_font_of_this_terminal() {
+        assert_eq!(provider_glyph_for("◆", true), "\u{f5003}");
+        assert_eq!(provider_glyph_for("\u{f5003}", false), "◆");
+        assert_eq!(provider_glyph_for("\u{f5005}", true), "\u{f5005}");
+        assert_eq!(provider_glyph_for("▸", true), "▸");
+    }
+
     fn usage_lines(data: &str, now: u64, width: u16) -> (Vec<String>, Rect) {
         let usage = Usage {
             enabled: true,
@@ -893,7 +939,9 @@ mod tests {
         let area = Rect::new(0, 0, 48, 30);
         let mut buffer = Buffer::empty(area);
         let rest = render(&mut buffer, area, &usage, Some(0), None, &palette);
-        let header: String = (0..48).map(|x| buffer[(x, rest.bottom())].symbol()).collect();
+        let header: String = (0..48)
+            .map(|x| buffer[(x, rest.bottom())].symbol())
+            .collect();
         assert!(
             header.contains("50% wk") && header.contains("under"),
             "expected hover pacing telemetry in header: {header:?}"

@@ -47,6 +47,14 @@ GENERIC_BAD_RE = re.compile(
     re.IGNORECASE,
 )
 FILLER_WORDS = {
+    "im",
+    "ive",
+    "id",
+    "hey",
+    "hi",
+    "here",
+    "is",
+    "it",
     "please",
     "can",
     "could",
@@ -226,6 +234,8 @@ def heuristic_title(messages: list[str]) -> str:
         cleaned = strip_noise(msg)
         if not cleaned or GENERIC_BAD_RE.match(cleaned):
             continue
+        # Join contractions ("I'm" -> "Im") so they match the filler list as one word.
+        cleaned = re.sub(r"(?<=[A-Za-z])['’](?=[A-Za-z])", "", cleaned)
         tokens = re.findall(r"[A-Za-z0-9][A-Za-z0-9._+-]*", cleaned)
         picked: list[str] = []
         for tok in tokens:
